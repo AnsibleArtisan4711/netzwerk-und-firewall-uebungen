@@ -1,0 +1,48 @@
+
+## 1. Die Schichten im Mitschnitt: Ethernet, IP, TCP und Anwendung eines HTTP-Aufrufs
+$ sed -E 's/^[0-9:.]+ //' cap.txt | grep -E '^[0-9a-f]{2}:' | head -4 | cut -c1-150
+a6:e4:0f:ef:68:5f > ce:81:0f:99:12:27, ethertype IPv4 (0x0800), length 74: 10.23.1.10.43660 > 10.23.1.20.8080: Flags [S], seq 4273292794, win 64240, o
+ce:81:0f:99:12:27 > a6:e4:0f:ef:68:5f, ethertype IPv4 (0x0800), length 74: 10.23.1.20.8080 > 10.23.1.10.43660: Flags [S.], seq 3836981390, ack 4273292
+a6:e4:0f:ef:68:5f > ce:81:0f:99:12:27, ethertype IPv4 (0x0800), length 66: 10.23.1.10.43660 > 10.23.1.20.8080: Flags [.], ack 1, win 63, options [nop,
+a6:e4:0f:ef:68:5f > ce:81:0f:99:12:27, ethertype IPv4 (0x0800), length 144: 10.23.1.10.43660 > 10.23.1.20.8080: Flags [P.], seq 1:79, ack 1, win 63, o
+Zuordnung: Zeile = Schicht 2 (MAC-Adressen, Ethertype 0x0800 = IPv4), dann Schicht 3 (IP-Adressen, Länge), dann Schicht 4 (Ports, TCP-Flags). Der HTTP-Text selbst ist Schicht 7.
+
+## 2. Kapselung: Nutzdaten wachsen mit jedem Kopf (Ethernet 14, IPv4 20, TCP 20 Byte ohne Optionen)
+Nutzdaten 5 Byte -> TCP-Segment 25 -> IP-Paket 45 -> Ethernet-Frame 59 (ohne Präambel und Prüfsumme)
+Mindestgröße Ethernet-Frame ohne FCS: 60 Byte (Auffüllung bei kleinen Paketen)
+$ IN ntc ping -c1 -W1 -s 8 10.23.1.20 | grep -E 'bytes from'
+16 bytes from 10.23.1.20: icmp_seq=1 ttl=64
+$ tshark -r icmp.pcap -T fields -e frame.len -e eth.type -e ip.len -e icmp.type 2>/dev/null | head -2
+50	0x0800	36	8
+50	0x0800	36	0
+ICMP-Echo mit 8 Byte Nutzdaten: ICMP-Kopf 8 + 8 = 16, IP-Paket 36, Frame 50. Die Auffüllung auf 60 Byte geschieht erst beim Senden; der Mitschnitt zeigt 50.
+
+## 3. Client-Server und Peer-to-Peer: dieselben Rechner in beiden Rollen
+$ IN ntb python3 -c "import socket;s=socket.create_connection(('10.23.1.10',9000),2);print('B liest:',s.recv(10))"
+B liest: b'von C'
+Rolle ist keine Eigenschaft des Rechners, sondern der Verbindung: zuerst war B der Server (HTTP), jetzt ist C der Server.
+
+## 4. Dienste im Überblick: wer lauscht auf welchem Port
+$ IN ntb ss -tlnp | awk 'NR==1||/8080/{print $1,$4,$6}'
+State Local Peer
+LISTEN 10.23.1.20:8080 users:(("python3",pid=29007,fd=3))
+Bekannte Ports (Fachwissen, IANA): 22 SSH, 53 DNS, 67/68 DHCP, 80 HTTP, 123 NTP, 443 HTTPS, 161 SNMP.
+
+## 5. Fehlersuche entlang der Schichten: drei eingebaute Fehler
+-- gesund
+[1 Bitübertragung/Sicherung] Schnittstelle UP: ok
+[2 Adressierung] Adresse vorhanden: ok
+[3 Netzwerk] Ping zum Ziel: ok
+[4 Transport] Port 8080 offen: ok
+[7 Anwendung] Antwort erwartet: ok
+-- Fehler A: Dienst gestoppt
+[1 Bitübertragung/Sicherung] Schnittstelle UP: ok
+[2 Adressierung] Adresse vorhanden: ok
+[3 Netzwerk] Ping zum Ziel: ok
+[4] Port 8080 geschlossen oder gefiltert -> Dienst und Firewall prüfen
+-- Fehler B: falsche Adresse am Server
+[1 Bitübertragung/Sicherung] Schnittstelle UP: ok
+[2 Adressierung] Adresse vorhanden: ok
+[3] Ziel nicht erreichbar -> Gateway, Routen, Firewall prüfen
+-- Fehler C: Schnittstelle des Clients down
+[1] Schnittstelle DOWN -> Kabel, Port, Administrationsstatus prüfen

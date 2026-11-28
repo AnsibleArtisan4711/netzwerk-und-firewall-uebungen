@@ -1,0 +1,56 @@
+
+## 1. SNMP: Gerät abfragen (Agent snmpd auf dem Gerät, Abfrage von der Überwachungsstation)
+$ for o in 1.3.6.1.2.1.1.5.0 1.3.6.1.2.1.1.6.0; do IN ntmon snmpget -v2c -c uebung-lesen -t1 -r0 10.23.90.2 -Oqv $o; done
+"geraet-d"
+"Labor Rack 1"
+$ IN ntmon snmpget -v2c -c falsch -t1 -r0 10.23.90.2 1.3.6.1.2.1.1.5.0 2>&1 | head -1
+Timeout: No Response from 10.23.90.2.
+Falsche Community: keine Antwort (Zeitüberschreitung). Die Community ist bei SNMP v1/v2c ein Klartext-Kennwort; v3 bietet Benutzer, Authentisierung und Verschlüsselung.
+$ IN ntmon snmpwalk -v2c -c uebung-lesen -t1 -r0 10.23.90.2 -Oqn 1.3.6.1.2.1.2.2.1.2 | sed -E 's/^\.//'
+1.3.6.1.2.1.2.2.1.2.1 "lo"
+1.3.6.1.2.1.2.2.1.2.538 "d0"
+
+## 2. Schnittstellenzähler lesen und eine Rate berechnen (ifInOctets, zwei Messungen)
+Schnittstelle d0 hat einen eigenen Index (der Agent vergibt ihn; hier nicht 1 oder 2): gefunden
+$ python3 rate.py ntmon 10.23.90.2 $IFIDX
+Differenz größer 0: True - Rate wird aus Differenz und Zeit berechnet; Zähler haben 32 Bit (Überlauf nach 2^32 Byte), bei hohen Raten besser 64-Bit-Zähler ifHCInOctets
+Die Zahlenwerte schwanken von Lauf zu Lauf und werden deshalb nicht ausgegeben; geprüft wird, dass der Zähler wächst.
+
+## 3. Syslog: Meldungen sammeln und nach Schweregrad filtern (rsyslog als Empfänger)
+$ cat alles.log | sed -E 's/ [a-z0-9-]+ uebung: / /' 
+info vm Schnittstelle test info
+warning vm Schnittstelle test warning
+err vm Schnittstelle test err
+crit vm Schnittstelle test crit
+$ cat kritisch.log | sed -E 's/ [a-z0-9-]+ uebung: / /' 
+err vm Schnittstelle test err
+crit vm Schnittstelle test crit
+Schweregrade (RFC 5424): 0 emerg, 1 alert, 2 crit, 3 err, 4 warning, 5 notice, 6 info, 7 debug. Der Filter <= 3 liefert nur err und schlimmer.
+
+## 4. Verbindungen sichtbar machen: conntrack (zustandsbehaftete Filterung kennt jeden Fluss)
+$ IN ntgw conntrack -L 2>/dev/null | grep 'dport=8080' | sed -E 's/^tcp +6 [0-9]+ ([A-Z_]+) src=([0-9.]+) dst=([0-9.]+) sport=[0-9]+ dport=([0-9]+).*/\1 \2 -> \3:\4/' | head -3
+TIME_WAIT 10.23.91.10 -> 10.23.92.10:8080
+TIME_WAIT 10.23.91.10 -> 10.23.92.10:8080
+TIME_WAIT 10.23.91.10 -> 10.23.92.10:8080
+$ IN ntgw nft list chain inet f c | grep -oE 'counter packets [0-9]+' | sed 's/^/neue Verbindungen (ct state new): /'
+neue Verbindungen (ct state new): counter packets 3
+Drei Verbindungen von demselben Client erzeugen drei Einträge (verschiedene Quellports); die Zahl der Einträge ist eine Messgröße für die Belastung einer Firewall.
+
+## 5. Protokollstatistik aus einem Mitschnitt (tshark): was wird übertragen
+$ tshark -r mix.pcap -q -z io,phs 2>/dev/null | grep -E '^ *(eth|ip|icmp|tcp|udp)' | sed -E 's/ +/ /g; s/ bytes:[0-9]+//'
+eth frames:14
+ ip frames:14
+ icmp frames:7
+ tcp frames:6
+ udp frames:1
+$ tshark -r mix.pcap -Y 'tcp.flags.syn==1 && tcp.flags.ack==0' -T fields -e ip.src -e ip.dst -e tcp.dstport 2>/dev/null
+10.23.91.10	10.23.92.10	8080
+
+## 6. Schwellwerte und Alarm ohne Alarmflut (Rechnung mit erfundenen Messwerten)
+Rohwerte über 90%: 6 Minuten (darunter eine einzelne Spitze bei Minute 3)
+Alarm erst bei 3 aufeinanderfolgenden Überschreitungen: 1 Alarm(e), ausgelöst bei Minute [8]
+Eine einzelne Spitze (Minute 3) löst keinen Alarm aus; die anhaltende Überlast ab Minute 6 schon. Das verringert Fehlalarme (Alarmmüdigkeit).
+
+## 7. Flapping erkennen: eine Schnittstelle, die ständig auf- und abgeht
+Statuswechsel in 10 Minuten: 6 -> Flapping
+Ursachen (Fachwissen): defektes Kabel/Transceiver, Duplex-Fehlanpassung, Spanning-Tree-Umschaltung, instabile Gegenstelle. Meldungen gebündelt statt je Wechsel auslösen.

@@ -1,0 +1,60 @@
+
+## 1. IPv4 und CIDR: Netz, Broadcast, Hosts, Maske
+192.168.10.77/24   Netz 192.168.10.0/24    Maske 255.255.255.0   Broadcast 192.168.10.255  Hosts   254  erste/letzte 192.168.10.1 / 192.168.10.254
+10.20.30.40/22     Netz 10.20.28.0/22      Maske 255.255.252.0   Broadcast 10.20.31.255    Hosts  1022  erste/letzte 10.20.28.1 / 10.20.31.254
+172.16.5.9/27      Netz 172.16.5.0/27      Maske 255.255.255.224 Broadcast 172.16.5.31     Hosts    30  erste/letzte 172.16.5.1 / 172.16.5.30
+203.0.113.130/25   Netz 203.0.113.128/25   Maske 255.255.255.128 Broadcast 203.0.113.255   Hosts   126  erste/letzte 203.0.113.129 / 203.0.113.254
+Hosts = 2^(32 - Präfix) - 2 (Netz- und Broadcast-Adresse sind nicht vergeben; /31 und /32 sind Sonderfälle).
+
+## 2. Subnetting: ein /24 in vier gleiche Teile, dann VLSM nach Bedarf
+Gleiche Teile: ['10.23.0.0/26', '10.23.0.64/26', '10.23.0.128/26', '10.23.0.192/26']
+VLSM aus 10.23.8.0/24 (große Bereiche zuerst):
+  Server        braucht 100 Hosts -> /25 10.23.8.0/25     (126 nutzbar)
+  Büro          braucht  50 Hosts -> /26 10.23.8.128/26   (62 nutzbar)
+  WLAN          braucht  25 Hosts -> /27 10.23.8.192/27   (30 nutzbar)
+  Management    braucht  10 Hosts -> /28 10.23.8.224/28   (14 nutzbar)
+  Transfer A-B  braucht   2 Hosts -> /30 10.23.8.240/30   (2 nutzbar)
+Rest ab 10.23.8.244 bis 10.23.8.255
+
+## 3. Default Gateway: ohne Gateway nur das eigene Netz, mit falschem Gateway keine Antwort
+$ IN ntc ping -c1 -W1 10.23.4.20 2>&1 | tail -2 | head -1
+ping: connect: Network is unreachable
+$ IN ntc ping -c1 -W1 10.23.4.20 2>&1 | grep -E 'Unreachable|loss' | head -1
+1 packets transmitted, 0 received, 100% packet loss, time 0ms
+$ IN ntc ping -c1 -W1 10.23.4.20 | grep -E 'bytes from|loss' | head -1
+64 bytes from 10.23.4.20: icmp_seq=1 ttl=63 time=0.052 ms
+$ IN ntc ip route get 10.23.4.20
+10.23.4.20 via 10.23.3.1 dev c0 src 10.23.3.10 uid 0 
+    cache 
+
+## 4. Private und öffentliche Adressen (RFC 1918, Dokumentationsbereiche)
+10.1.2.3       privat=True  global=False link-local=False loopback=False
+172.16.0.1     privat=True  global=False link-local=False loopback=False
+172.32.0.1     privat=False global=True  link-local=False loopback=False
+192.168.1.1    privat=True  global=False link-local=False loopback=False
+100.64.0.1     privat=False global=False link-local=False loopback=False
+169.254.1.1    privat=True  global=False link-local=True  loopback=False
+203.0.113.5    privat=True  global=False link-local=False loopback=False
+8.8.8.8        privat=False global=True  link-local=False loopback=False
+127.0.0.1      privat=True  global=False link-local=False loopback=True
+Hinweis: Python stuft 100.64.0.0/10 (Carrier-grade NAT) als weder privat noch global ein und 203.0.113.0/24 (Dokumentation) als nicht global; 172.32.0.1 liegt außerhalb von 172.16.0.0/12 und ist öffentlich. Die Einstufung gehört zur Python-Bibliothek, nicht zu einer Norm.
+
+## 5. IPv6: Notation, Präfixe, Planung (nur gerechnet, der Kernel des Containers hat kein IPv6)
+Adresse 2001:0db8:0010:0001:0000:0000:0000:0025 | kurz 2001:db8:10:1::25 | Netz 2001:db8:10:1::/64 | Hosts im /64: 18446744073709551616
+Ein /48 enthält 65536 /64-Netze; die ersten vier: ['2001:db8:10::/64', '2001:db8:10:1::/64', '2001:db8:10:2::/64', '2001:db8:10:3::/64']
+fe80::1              Link-Local               link-local=True private=True multicast=False
+fd12:3456:789a::1    Unique Local (privat)    link-local=False private=True multicast=False
+2001:db8::1          Dokumentation            link-local=False private=True multicast=False
+ff02::1              Multicast alle Hosts     link-local=False private=False multicast=True
+EUI-64 aus 52:54:00:12:34:56 -> 5054:00ff:fe12:3456
+$ ip -6 addr show dev lo 2>&1 | head -2; [ -e /proc/sys/net/ipv6/conf/all/disable_ipv6 ] && echo IPv6-im-Kernel-vorhanden || echo Kernel-ohne-IPv6
+Kernel-ohne-IPv6
+
+## 6. IPAM-Bezug: Adressplan als Tabelle prüfen (Überschneidung, Dubletten, Gateway im Netz)
+$ python3 ipam_pruefen.py ipam.csv; echo Exit-Status $?
+FEHLER Überschneidung 10.23.20.0/24 (Büro) und 10.23.20.128/25 (WLAN)
+FEHLER VLAN 20 doppelt: Büro und Gäste
+FEHLER Gateway 10.23.30.254 liegt nicht in 10.23.30.0/25 (Management)
+FEHLER Gateway 10.23.50.1 liegt nicht in 10.23.40.0/24 (Gäste)
+Ergebnis: 4 Fehler in 5 Zeilen
+Exit-Status 1

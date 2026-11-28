@@ -1,0 +1,67 @@
+
+## 1. Netzinventar als Datei: eine Quelle der Wahrheit für Geräte, Adressen und VLANs
+$ python3 inventar_pruefen.py netz.yml; echo Rückgabewert $?
+Inventar ohne Befund (3 VLANs, 5 Geräte)
+Rückgabewert 0
+$ python3 inventar_pruefen.py netz_fehler.yml; echo Rückgabewert $?
+Adresse 10.23.20.10 doppelt: srv-dns und srv-web
+ap-gast: 10.23.10.5 liegt nicht im Subnetz von VLAN 30 (10.23.30.0/24)
+Rückgabewert 1
+
+## 2. Dokumentation und Konfiguration aus dem Inventar erzeugen (Jinja2): Tabelle und DHCP-Reservierungen
+$ cat geraete.md
+| Name | Rolle | VLAN | Adresse |
+|---|---|---|---|
+| sw-core | Switch | 10 | 10.23.10.2 |
+| fw-1 | Firewall | 10 | 10.23.10.3 |
+| srv-dns | Server | 20 | 10.23.20.10 |
+| srv-web | Server | 20 | 10.23.20.11 |
+| ap-gast | Zugangspunkt | 30 | 10.23.30.5 |
+$ head -3 dns-hosts.conf
+host-record=sw-core.lab.example,10.23.10.2
+host-record=fw-1.lab.example,10.23.10.3
+host-record=srv-dns.lab.example,10.23.20.10
+Aus einer Quelle entstehen Dokumentation und Konfiguration; Änderungen werden einmal im Inventar gemacht, nicht an mehreren Stellen.
+
+## 3. Ansible: dieselbe Konfiguration zweimal anwenden (Idempotenz) und Abweichung erkennen
+--- erster Lauf:
+$ ansible-playbook pb.yml 2>&1 | grep -E '^localhost' | sed -E 's/ +/ /g'
+localhost : ok=2 changed=2 unreachable=0 failed=0 skipped=0 rescued=0 ignored=0 
+--- zweiter Lauf (nichts mehr zu tun, changed=0):
+$ ansible-playbook pb.yml 2>&1 | grep -E '^localhost' | sed -E 's/ +/ /g'
+localhost : ok=2 changed=0 unreachable=0 failed=0 skipped=0 rescued=0 ignored=0 
+--- Handänderung am Ziel (Abweichung):
+$ ansible-playbook pb.yml --check --diff 2>&1 | grep -E '^[+-]host|^localhost' | sed -E 's/ +/ /g'
+-host-record=schatten.lab.example,10.23.20.99
+localhost : ok=2 changed=1 unreachable=0 failed=0 skipped=0 rescued=0 ignored=0 
+Mit --check --diff zeigt Ansible die Abweichung, ohne etwas zu ändern. Hinweis: eine Zeile, die nicht in der Sollvorlage steht, wird hier wegen der kompletten Neuschreibung der Datei erkannt und beim echten Lauf entfernt.
+$ ansible-playbook pb.yml 2>&1 | grep -E '^localhost' | sed -E 's/ +/ /g'
+localhost : ok=2 changed=1 unreachable=0 failed=0 skipped=0 rescued=0 ignored=0 
+$ grep -c schatten ziel/dns-hosts.conf | sed 's/^/Zeilen mit der Handänderung nach dem Lauf: /'
+Zeilen mit der Handänderung nach dem Lauf: 0
+
+## 4. Änderung mit Sicherung, Prüfung und Rückfall
+-- gute Änderung:
+1 Sicherung: ziel/dns-hosts.conf.bak
+2 Änderung eingespielt
+3 Prüfung: ok
+-- fehlerhafte Änderung:
+1 Sicherung: ziel/dns-hosts.conf.bak
+2 Änderung eingespielt
+3 Prüfung: FEHLGESCHLAGEN -> Rückfall
+4 Rückfall erledigt
+$ diff -q ziel/dns-hosts.conf alt.conf && echo 'Datei nach dem Rückfall identisch mit dem Stand vorher'
+Datei nach dem Rückfall identisch mit dem Stand vorher
+
+## 5. Priorisierung von Verbesserungen: Risiko mal Wirkung durch Aufwand (Beispielrechnung, erfundene Bewertungen)
+Maßnahme                                   Risiko x Wirkung / Aufwand
+Gast-WLAN vom Verwaltungsnetz trennen      12.5
+Konfigurationssicherung automatisieren     10.0
+Monitoring für Kernlinks                   6.7
+Netzplan aktualisieren                     6.0
+Alte Firmware aktualisieren                2.2
+Bewertungen 1 bis 5 sind frei gewählt; die Rangfolge entsteht nur aus diesen Annahmen und gehört im echten Projekt mit dem Betreiber abgestimmt.
+
+## 6. Migrationsrechnung: ein Standortumzug auf neue Hardware (erfundene Zahlen)
+Kosten über 5 Jahre: alt 82000, neu 63000, Unterschied 19000
+Annahmen: Ausfallstunde kostet 800, feste Preise, keine Zinsen. Echte Rechnung braucht echte Zahlen des Betriebs.

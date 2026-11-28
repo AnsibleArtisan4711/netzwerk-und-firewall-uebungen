@@ -1,0 +1,64 @@
+
+## 1. DHCP ohne Relay: Broadcasts überqueren den Router nicht
+$ dh 6 | grep -E 'DHCPDISCOVER|DHCPOFFER|No DHCPOFFERS' | sed -E 's/ interval [0-9]+//; s/ on e0.*//' | sort -u | head -3
+DHCPDISCOVER
+Der Client sendet nur Discover und bekommt kein Offer: der Router leitet Broadcasts nicht weiter.
+
+## 2. Relay auf dem Router, dann der vollständige Ablauf Discover - Offer - Request - Ack im Mitschnitt
+$ dh 8 | grep -E 'DHCPOFFER|DHCPACK|dhclient:' | sed -E 's/ interval [0-9]+//; s/ from 10.*//' | sort -u
+DHCPACK of 10.23.61.139
+DHCPOFFER of 10.23.61.139
+dhclient: BOUND -> Adresse 10.23.61.139/255.255.255.0, Router 10.23.61.1, DNS 10.23.60.2, NTP 10.23.60.2, Domäne lab.example, Lease 120 s
+dhclient: PREINIT
+$ tshark -r d.pcap -T fields -e ip.src -e ip.dst -e bootp.option.dhcp -e bootp.ip.relay 2>/dev/null | awk -F'\t' '!seen[$0]++ {print $1 " -> " $2 "  Typ " $3 "  giaddr " $4}'
+10.23.61.1 -> 10.23.60.2  Typ 1  giaddr 10.23.61.1
+10.23.60.2 -> 10.23.61.1  Typ 2  giaddr 10.23.61.1
+10.23.61.1 -> 10.23.60.2  Typ 3  giaddr 10.23.61.1
+10.23.60.2 -> 10.23.61.1  Typ 5  giaddr 10.23.61.1
+Typ 1 = Discover, 2 = Offer, 3 = Request, 5 = Ack. Auf der Serverseite ist die Quelle der Relay (giaddr 10.23.61.1), nicht der Client; so wählt der Server den passenden Bereich.
+$ awk '{print $2, $3}' /tmp/nt23/leases
+02:00:00:00:00:61 10.23.61.139
+
+## 3. Reservierung: die MAC 02:00:00:00:00:99 bekommt immer 10.23.61.50
+$ dh 8 | grep -E 'dhclient:' | sed -E 's/, Lease.*//'
+dhclient: PREINIT
+dhclient: BOUND -> Adresse 10.23.61.50/255.255.255.0, Router 10.23.61.1, DNS 10.23.60.2, NTP 10.23.60.2, Domäne lab.example
+
+## 4. DNS-Abfragen gegen 10.23.60.2: A, CNAME, MX, SRV, TXT, nicht vorhanden
+$ D www.lab.example A
+10.23.60.80
+$ D web.lab.example CNAME
+www.lab.example.
+$ D lab.example MX
+10 mail.lab.example.
+$ D _ldap._tcp.lab.example SRV
+0 100 389 dc1.lab.example.
+$ D _kerberos._tcp.lab.example SRV
+0 100 88 dc1.lab.example.
+$ D lab.example TXT
+"v=spf1 mx -all"
+$ IN ntcl dig +time=2 +tries=1 @10.23.60.2 gibtesnicht.lab.example A | grep -E 'status:' | sed -E 's/.*(status: [A-Z]+).*/\1/'
+status: NXDOMAIN
+SRV-Einträge (Dienst, Priorität, Gewicht, Port, Ziel) lassen Clients Domänencontroller finden; das ist die DNS-Voraussetzung für Active Directory (_ldap._tcp, _kerberos._tcp).
+
+## 5. Rückwärtsauflösung (PTR) und Antwortzeit
+$ IN ntcl dig +short +time=2 +tries=1 @10.23.60.2 -x 10.23.60.80
+www.lab.example.
+$ IN ntcl dig +time=2 +tries=1 @10.23.60.2 www.lab.example A | grep 'Query time' | sed -E 's/[0-9]+ msec/N msec/'
+;; Query time: N msec
+Ein PTR-Eintrag entsteht bei host-record automatisch; die genaue Zeit ist nicht stabil (hier als N ersetzt).
+
+## 6. NTP: chronyd als Zeitquelle (Stratum 8, ohne Außenverbindung) und Client im Abfragemodus
+$ IN ntcl python3 sntp.py
+Antwort von 10.23.60.2 - Stratum 8 - Versatz zur lokalen Uhr unter 1 s: True
+chronyd -Q gegen den Server: Rückgabewert 0 (0 = Antwort erhalten, Uhr bleibt unverändert)
+Die Schicht (stratum) zählt die Entfernung zur Referenzuhr: jeder Hop +1; Stratum 16 gilt als nicht synchron. Dieser Server hat keine echte Referenzuhr (local stratum 8) und taugt nur für das Labor.
+
+## 7. Abhängigkeiten: was fällt aus, wenn der DNS-Server stoppt
+$ IN ntcl dig +short +time=1 +tries=1 @10.23.60.2 www.lab.example A; echo Rückgabewert $?
+;; communications error to 10.23.60.2#53: connection refused
+;; no servers could be reached
+Rückgabewert 9
+$ IN ntcl ping -c1 -W1 10.23.60.2 | grep -E 'transmitted'
+1 packets transmitted, 1 received, 0% packet loss, time 0ms
+Ohne DNS bleibt das Netz erreichbar, aber Namen lösen nicht auf: DNS ist die erste Abhängigkeit für nahezu jeden Dienst (AD, Mail, Web, Zertifikate).

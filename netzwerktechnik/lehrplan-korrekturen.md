@@ -1,0 +1,17 @@
+# Anmerkungen zum Lehrplan A23
+
+Beim Ausarbeiten und Testen aufgefallene Punkte. Der Lehrplan folgt dem Excel-Lehrplan; Rahmen (Module, Prioritäten, UE je Modul) sind **nicht** verändert, nur die Einheitenstunden (siehe unten).
+
+| Nr. | Modul | Befund | Vorschlag |
+|---|---|---|---|
+| 1 | alle | **Ausführung:** Die Skripte liefen im Cloud-Container (Ubuntu 24.04.5, root, ohne systemd als Init, ohne KVM, ohne IPv6), nicht auf Netzwerkhardware. Netzwerke bestehen aus Namensräumen mit virtuellen Ethernet-Paaren und Bridges. Teile mit Funk, 802.1X, LACP, Cloud und SD-WAN sind Rechnung oder Modell und **nicht ausgeführt**. | Auf echter Hardware oder in einem Labor wiederholen. |
+| 2 | alle | **Stunden:** Das Excel-Blatt „Lehrplan in Modulen“ summiert sich auf 116 UE, das Blatt „Lehrplan in Details“ listet 96 Einheiten. Die „h“-Angaben sind als Unterrichtseinheiten zu 45 Minuten gelesen (116 UE = 87 Zeitstunden). Bei den Modulen 2 bis 6 und 8 bis 11 stehen im Excel zusammen 8,75 h bei 10 UE im Modul, bei den Modulen 7 und 12 8 h bei 9 UE; die Einheitenstunden sind gleichmäßig auf 1,25 bzw. 1,125 UE angehoben, damit die Einheiten die Modulsumme ergeben. Modul 1 stimmt (8 UE). | Bei Bedarf im Excel angleichen. |
+| 3 | alle | **Einheitentitel:** Die Titel im Excel sind schematisch formuliert („…: Ethernet- und Switching-Grundlagen technisch sicher integrieren“). Der Lehrplan zeigt sie gekürzt; die Aufgaben konkretisieren sie. Einige Titel passen nur lose zum Inhalt (z. B. „AWS Azure Bezug“, „NetFlow IPFIX Bezug“): Sie sind als Fachwissen erwähnt und nicht ausgeführt. | Titel im Excel präzisieren oder bestätigen. |
+| 4 | alle | **Quellen:** Es wurde keine externe Quelle gelesen. Normen (IEEE, IETF, IANA), Funkregeln und Herstellerangaben sind Fachwissen und nicht bestätigt; Preise und Kosten sind erfunden. | Vor Nutzung im Unterricht aktuelle Quellen lesen. |
+| 5 | alle | **Prioritäten:** Unverändert aus dem Excel: Priorität 1 sind die Module 1 bis 10 (97 UE), Priorität 2 die Module 11 und 12 (19 UE). Es gibt keine Priorität 3 auf Modulebene. | – |
+| 6 | alle | **Schreibweise:** Die Umlaute im Excel waren teils als ae/oe/ue geschrieben; sie sind im Lehrplan normalisiert, sonst unverändert. | – |
+| 7 | 03 | **Adressklassen in Python:** `ipaddress` stuft `203.0.113.0/24` (Dokumentation) als privat und `100.64.0.0/10` als weder privat noch global ein. Das ist die Einordnung der Bibliothek, keine Norm. | Gegen RFC 1918, RFC 5737 und RFC 6598 prüfen. |
+| 8 | 05 | **VLAN im Container:** Das Kernelmodul `8021q` und das VLAN-Filtering der Bridge fehlen. Die VLAN-Trennung ist mit getrennten Bridges nachgebaut, getaggte Rahmen sind von Hand gebaut; ein Trunk-Port wurde nicht aufgebaut. | Auf einem System mit 802.1Q-Unterstützung wiederholen. |
+| 9 | 08 | **WireGuard:** Der Kernel des Containers kann kein WireGuard („Protocol not supported“); der VPN-Teil nutzt OpenVPN im UDP-Modus mit Laborzertifikaten (Schlüsselverwendung ist gesetzt, sonst lehnt der Client das Serverzertifikat ab). | WireGuard auf einem Standardkernel prüfen. |
+| 10 | 10 | **Zeitmessungen:** Die Umschaltzeiten von STP und VRRP wurden mit verkürzten Zeitgebern und je einem Lauf gemessen und schwanken. Bonding und LACP fehlen im Container. | Mit Standardzeitgebern und echter Hardware wiederholen. |
+| 11 | 11 | **Cloud und SD-WAN:** Es wurde keine Cloud-Plattform und kein SD-WAN-Controller genutzt. Routentabelle, Sicherheitsregeln, Pfadwahl und Preise sind erfundene Modelle. | Mit einem echten Konto und aktuellen Preislisten prüfen. |

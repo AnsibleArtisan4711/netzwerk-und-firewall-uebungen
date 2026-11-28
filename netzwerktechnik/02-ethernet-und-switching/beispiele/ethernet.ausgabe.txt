@@ -1,0 +1,53 @@
+
+## 1. MAC-Lernen: die Bridge lernt Quelladressen und weiß danach, hinter welchem Port ein Host sitzt
+A=0a:b5:b3:4d:57:55  B=ae:d2:c6:e0:a8:9f  C=ca:ac:04:b4:d6:1c
+$ IN nts bridge fdb show br br0 | grep -v permanent | grep -E '0a:b5:b3:4d:57:55|ae:d2:c6:e0:a8:9f|ca:ac:04:b4:d6:1c' | wc -l | sed 's/^/gelernte Einträge vor dem ersten Verkehr: /'
+gelernte Einträge vor dem ersten Verkehr: 0
+$ IN nts bridge fdb show br br0 | grep -v -E 'permanent|self' | awk '{print $1, $3, $NF}' | sort | sed 's/^/  /'
+  0a:b5:b3:4d:57:55 pa br0
+  ae:d2:c6:e0:a8:9f pb br0
+  ca:ac:04:b4:d6:1c pc br0
+Die Zuordnung MAC -> Port (pa, pb, pc) entsteht aus den Quelladressen der Frames, nicht aus Konfiguration.
+
+## 2. Weiterleiten oder Fluten: bekannte Unicast-Ziele gehen nur an einen Port, unbekannte an alle
+$ grep -c 'ICMP echo' c_unicast.txt | sed 's/^/ICMP-Pakete A->B, bei C gesehen (bekanntes Ziel, kein Fluten): /'
+ICMP-Pakete A->B, bei C gesehen (bekanntes Ziel, kein Fluten): 0
+$ grep -c 'ICMP echo request' c_flut.txt | sed 's/^/Echo-Anfragen A->B, bei C gesehen nach Ablauf der Tabelle (Fluten, wenn B unbekannt): /'
+Echo-Anfragen A->B, bei C gesehen nach Ablauf der Tabelle (Fluten, wenn B unbekannt): 1
+
+## 3. Der Ethernet-Frame: Aufbau im Mitschnitt (Ziel-MAC, Quell-MAC, Typ, Länge)
+$ grep -A2 'ethertype' frame.txt | cut -c1-110
+20:49:24.813070 0a:b5:b3:4d:57:55 > ae:d2:c6:e0:a8:9f, ethertype IPv4 (0x0800), length 98: 10.23.2.11 > 10.23.
+	0x0000:  aed2 c6e0 a89f 0ab5 b34d 5755 0800 4500  .........MWU..E.
+	0x0010:  0054 d75e 4000 4001 4b06 0a17 020b 0a17  .T.^@.@.K.......
+Ziel-MAC ae:d2:c6:e0:a8:9f | Quell-MAC 0a:b5:b3:4d:57:55 | Typ 0800 (0800 = IPv4)
+
+## 4. Broadcast und Multicast: ARP-Anfrage geht an ff:ff:ff:ff:ff:ff, alle Hosts der Broadcast-Domäne sehen sie
+$ cut -c1-170 arp_c.txt | grep -E 'ARP|arp' | head -2
+20:49:26.856074 0a:b5:b3:4d:57:55 > ff:ff:ff:ff:ff:ff, ethertype ARP (0x0806), length 42: Request who-has 10.23.2.12 tell 10.23.2.11, length 28
+$ IN nta ip -s link show e0 | awk '/RX:/{getline; print "RX Pakete "$2", multicast "$NF}'
+RX Pakete 12, multicast 0
+Multicast-MACs beginnen bei IPv4 mit 01:00:5e (Fachwissen, RFC 1112); IPv6 mit 33:33.
+
+## 5. Duplex, Geschwindigkeit, MTU: Werte der Schnittstelle und eine MTU-Abweichung
+$ IN nta ethtool e0 2>&1 | grep -E 'Speed|Duplex|Link detected'
+	Speed: 10000Mb/s
+	Duplex: Full
+	Link detected: yes
+Virtuelle Ethernet-Paare melden feste Werte; auf echter Hardware zeigen Speed/Duplex die ausgehandelten Werte (Auto-Negotiation).
+$ IN nta ping -c1 -W1 -M do -s 4000 10.23.2.12 | tail -2
+1 packets transmitted, 0 received, 100% packet loss, time 0ms
+
+Der Host A hat MTU 9000, die Switch-Seite pa auch, aber B und der Port pb stehen auf 1500: Pakete über 1500 Byte werden verworfen, kleine kommen durch.
+$ IN nta ping -c1 -W1 -M do -s 1400 10.23.2.12 | grep -E 'bytes from|packet loss'
+1408 bytes from 10.23.2.12: icmp_seq=1 ttl=64 time=0.039 ms
+1 packets transmitted, 1 received, 0% packet loss, time 0ms
+
+## 6. Layer-2-Fehlersuche: doppelte IP-Adresse und Schleife erkennen
+$ IN nta ip neigh show 10.23.2.12 | awk '{print $1, $3, $4, $5}'
+10.23.2.12 e0 lladdr ca:ac:04:b4:d6:1c
+Soll: MAC von B (ae:d2:c6:e0:a8:9f); gelernt: ca:ac:04:b4:d6:1c -> C hat zuletzt geantwortet.
+Bei zwei Antworten auf dieselbe ARP-Anfrage steht im Eintrag nur eine der beiden MACs; welche, hängt vom Zeitpunkt der Antworten ab und kann wechseln. Erkennen: wechselnde ARP-Einträge, 'arping -D' (nicht installiert).
+$ IN nts bridge -s fdb show br br0 | grep -E 'ae:d2:c6:e0:a8:9f' | head -1 | awk '{print $1, $3, $NF}'
+ae:d2:c6:e0:a8:9f pb br0
+Läuft ein Frame in einer Schleife, springt dieselbe MAC zwischen Ports (Flapping) und die Broadcast-Zähler steigen sprunghaft; das Gegenmittel ist STP (Modul 10).

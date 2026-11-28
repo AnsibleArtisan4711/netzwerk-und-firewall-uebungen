@@ -1,0 +1,51 @@
+
+## 1. Broadcast-Domäne: ein ARP-Broadcast erreicht nur die Ports desselben VLANs
+$ grep -c 'who-has' arp_b.txt | sed 's/^/ARP-Anfragen bei hb (VLAN 10): /'
+ARP-Anfragen bei hb (VLAN 10): 1
+$ grep -c 'who-has' arp_c.txt | sed 's/^/ARP-Anfragen bei hc (VLAN 20): /'
+ARP-Anfragen bei hc (VLAN 20): 0
+hc hört den Broadcast von ha nicht: je VLAN eine eigene Broadcast-Domäne.
+
+## 2. Ohne Router kein Verkehr zwischen den VLANs, mit Router und Standard-Gateway doch
+$ IN ntha ping -c1 -W1 10.23.20.11 | grep -E 'transmitted'
+1 packets transmitted, 0 received, 100% packet loss, time 0ms
+$ IN ntha ping -c1 -W1 10.23.20.11 | grep -E 'bytes from|transmitted' | head -1
+64 bytes from 10.23.20.11: icmp_seq=1 ttl=63 time=0.081 ms
+$ IN ntha traceroute -n -q1 -w1 10.23.20.11 | sed -E 's/ +[0-9.]+ ms//'
+traceroute to 10.23.20.11 (10.23.20.11), 30 hops max, 60 byte packets
+ 1  10.23.10.1
+ 2  10.23.20.11
+Der Router ist das einzige Bindeglied (TTL sinkt um 1); an ihm lassen sich Regeln zwischen den VLANs durchsetzen.
+
+## 3. Regeln zwischen VLANs: VLAN 20 darf VLAN 10 nur auf Port 443 erreichen (nftables auf dem Router)
+$ IN nthc python3 tcp.py 10.23.10.12 443
+Port 443 offen
+$ IN nthc python3 tcp.py 10.23.10.12 80
+Port 80 gesperrt (Zeitüberschreitung)
+$ IN ntha ping -c1 -W1 10.23.20.11 | grep -E 'transmitted'
+1 packets transmitted, 1 received, 0% packet loss, time 0ms
+$ IN ntr5 nft list chain inet vlanfilter weiter | grep -E 'counter packets' | sed -E 's/ bytes [0-9]+//'
+		counter packets 1 drop
+VLAN 20 erreicht VLAN 10 nur auf 443 (Port 80 wird verworfen, der Zähler steigt), VLAN 10 darf nach VLAN 20; Antworten laufen über ct state established.
+
+## 4. Der 802.1Q-Tag im Mitschnitt: Rahmen von Hand gebaut (Prio 3, VLAN-ID 10), tcpdump liest den Tag
+gesendet: 64 Byte
+$ grep -E 'vlan' tag.txt | sed -E 's/^[0-9:.]+ //' | cut -c1-120
+02:00:00:00:00:01 > ff:ff:ff:ff:ff:ff, ethertype 802.1Q (0x8100), length 64: vlan 10, p 3, ethertype ARP (0x0806), Unkno
+TCI = Prio 3 << 13 | DEI 0 | VLAN-ID 10 = 0x600a
+Tag = 4 Byte (TPID 0x8100 + TCI): der Tag verlängert den Rahmen; bei MTU 1500 wird aus 1518 Byte (mit FCS) 1522 Byte. Trunk-Ports und Geräte dazwischen müssen das zulassen
+Gültige VLAN-IDs 1-4094 (0 und 4095 reserviert): 2^12 = 4096 Werte, nutzbar 4094
+
+## 5. Doppeltes Tag (Q-in-Q) und VLAN-Hopping: wie ein zweiter Tag im Mitschnitt aussieht
+gesendet: 68 Byte
+$ grep -E 'vlan' tag2.txt | sed -E 's/^[0-9:.]+ //' | cut -c1-150
+02:00:00:00:00:01 > ff:ff:ff:ff:ff:ff, ethertype 802.1Q-QinQ (0x88a8), length 68: vlan 100, p 0, ethertype 802.1Q (0x8100), vlan 10, p 0, ethertype AR
+Provider-Tag (0x88a8, VLAN 100) außen, Kunden-Tag (0x8100, VLAN 10) innen: so transportieren Provider Kunden-VLANs. Beim Double-Tagging-Angriff schickt ein Angreifer im Native VLAN zwei Tags; der erste Switch entfernt den äußeren (Native), der zweite leitet nach dem inneren weiter. Dieser Angriff wurde hier nicht nachgestellt (kein Trunk-Switch im Container); Gegenmaßnahme: Native VLAN ungenutzt lassen und Access-Ports nie im Native VLAN betreiben.
+
+## 6. VLAN-Plan prüfen: Skript findet doppelte IDs, überlappende Subnetze, falsche Gateways und ungültige IDs
+$ python3 vlanplan_pruefen.py vlanplan.csv; echo Rückgabewert $?
+VLAN-ID 20 doppelt (Server und Gaeste)
+VLAN 40: Gateway 10.23.40.1 liegt nicht in 10.23.20.0/24
+Subnetz 10.23.20.0/24 (VLAN 40) überschneidet sich mit 10.23.20.0/24 (VLAN 20)
+VLAN 4095: ID außerhalb 1-4094
+Rückgabewert 1

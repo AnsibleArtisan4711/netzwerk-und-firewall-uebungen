@@ -1,0 +1,83 @@
+
+## 1. Zonenmodell: Standardverbot (policy drop) und nur erlaubte Verbindungen
+$ IN ntfw nft list chain inet zonen weiter | sed -n '/policy/,$p' | sed -E 's/^\s+//' | head -9
+type filter hook forward priority filter; policy drop;
+ct state established,related accept
+iifname "f_in" oifname "f_dmz" tcp dport { 22, 80, 443 } accept
+iifname "f_in" oifname "f_out" accept
+iifname "f_out" oifname "f_dmz" tcp dport 443 accept
+iifname "f_dmz" oifname "f_in" log prefix "DMZ-nach-innen " counter packets 0 bytes 0 drop
+counter packets 0 bytes 0 drop
+}
+}
+Regelreihenfolge: spezifische Freigaben zuerst, Standardverbot (policy drop) am Ende; ct state erlaubt nur die Antworten bereits erlaubter Verbindungen.
+
+## 2. Prüfmatrix: erwartet gegen tatsächlich (automatischer Test der Zonentrennung)
+$ ./matrix.sh
+innen -> DMZ Web                   erwartet offen ist offen ok
+innen -> DMZ SSH                   erwartet offen ist offen ok
+aussen -> DMZ HTTPS                erwartet offen ist offen ok
+aussen -> DMZ HTTP                 erwartet zu    ist zu    ok
+aussen -> DMZ SSH                  erwartet zu    ist zu    ok
+aussen -> innen SMB                erwartet zu    ist zu    ok
+DMZ -> innen SMB                   erwartet zu    ist zu    ok
+DMZ -> innen SSH                   erwartet zu    ist zu    ok
+Ergebnis: 8 wie erwartet, 0 Abweichungen
+$ IN ntfw nft list chain inet zonen weiter | grep -E 'counter packets' | sed -E 's/ bytes [0-9]+//; s/^\s+//'
+iifname "f_dmz" oifname "f_in" log prefix "DMZ-nach-innen " counter packets 2 drop
+counter packets 3 drop
+Die Zähler zeigen, wie viele Pakete auf die Standard-Sperrregel trafen: so erkennt man blockierte Verbindungen und fehlerhafte Freigaben.
+
+## 3. Fehler im Regelwerk finden: eine zu breite Freigabe schlägt in der Matrix an
+$ ./matrix.sh | grep -E 'ABWEICHUNG|Ergebnis'
+aussen -> DMZ HTTP                 erwartet zu    ist offen ABWEICHUNG
+aussen -> DMZ SSH                  erwartet zu    ist offen ABWEICHUNG
+Ergebnis: 6 wie erwartet, 2 Abweichungen
+$ ./matrix.sh | grep -E 'Ergebnis'
+Ergebnis: 8 wie erwartet, 0 Abweichungen
+
+## 4. Härtung: nur erlaubte Dienste dürfen lauschen (Soll-Ist-Vergleich der offenen Ports)
+$ python3 ports_pruefen.py ntd 80,443; echo Rückgabewert $?
+Namensraum ntd: Soll [80, 443], Ist [22, 80, 443]
+  UNERWARTET offen: Port 22
+Rückgabewert 1
+$ python3 ports_pruefen.py ntd 22,80,443; echo Rückgabewert $?
+Namensraum ntd: Soll [22, 80, 443], Ist [22, 80, 443]
+Rückgabewert 0
+
+## 5. VPN zwischen zwei Standorten mit OpenVPN (TLS mit eigener Zertifizierungsstelle, Tunnelnetz 10.99.0.0/24)
+$ IN ntsa ping -c2 -W2 10.99.0.2 | grep -E 'transmitted'
+2 packets transmitted, 2 received, 0% packet loss, time 1022ms
+$ grep -oE 'UDP, length [0-9]+' vpn.txt | sort | uniq -c | head -3 | sed -E 's/^ +//'
+4 UDP, length 108
+1 UDP, length 40
+$ grep -c ICMP vpn.txt | sed 's/^/ICMP-Pakete im Mitschnitt der Unterlage (Klartext): /'
+ICMP-Pakete im Mitschnitt der Unterlage (Klartext): 0
+$ grep -E 'Peer Connection Initiated|Initialization Sequence Completed|MULTI: Learn' ova.log | sed -E 's/^[0-9-]+ [0-9:]+ //; s/\[AF_INET\][0-9.:]+, sid=.*//' 
+Initialization Sequence Completed
+198.51.100.2:47293 [standort-b] Peer Connection Initiated with [AF_INET]198.51.100.2:47293
+standort-b/198.51.100.2:47293 MULTI: Learn: 10.99.0.2 -> standort-b/198.51.100.2:47293
+Im Mitschnitt auf der Unterlage erscheinen nur UDP-Pakete auf Port 1194, kein ICMP: der Inhalt ist verschlüsselt. Die Zertifikate wurden für die Übung erzeugt; private Schlüssel (*.key, Rechte 600) werden nicht ausgegeben.
+--- Client mit Zertifikat einer fremden CA: Verbindung wird abgelehnt
+$ grep -ciE 'Initialization Sequence Completed' ovx.log | sed 's/^/Erfolgreiche Verbindungen mit dem fremden Zertifikat: /'
+Erfolgreiche Verbindungen mit dem fremden Zertifikat: 0
+$ grep -iE 'certificate|verify' ova.log | grep -iE 'error|fail' | tail -1 | sed -E 's/^[0-9-]+ [0-9:]+ //; s/\[AF_INET\][0-9.:]+//' | cut -c1-140
+198.51.100.2:53247 OpenSSL: error:0A000086:SSL routines::certificate verify failed:
+
+## 6. 802.1X (portbasierte Zugangskontrolle) als Zustandsmodell; ohne RADIUS-Server im Container, nicht ausgeführt
+Supplicant -> Authenticator    EAPOL-Start
+Authenticator -> Supplicant    EAP-Request/Identity
+Supplicant -> Authenticator    EAP-Response/Identity (Benutzer oder Gerätename)
+Authenticator -> Server        RADIUS Access-Request (EAP eingepackt)
+Server <-> Supplicant          EAP-Methode (z. B. PEAP, EAP-TLS) über den Authenticator
+Server -> Authenticator        RADIUS Access-Accept (optional VLAN-Zuweisung) oder Access-Reject
+Authenticator -> Supplicant    EAP-Success oder EAP-Failure
+Zustand des Ports am Ende (Erfolgsfall): Port freigegeben im zugewiesenen VLAN
+Ohne erfolgreiche Anmeldung bleibt der Port gesperrt; Rückfall-VLANs (Gast, Quarantäne) sind eine Konfigurationsentscheidung.
+
+## 7. Prinzip der geringsten Rechte: Freigabeliste gegen tatsächlichen Verkehr prüfen
+Freigaben ohne beobachteten Verkehr (Kandidaten zum Entfernen, vorher mit dem Betreiber klären):
+  aussen -> dmz Port 8080
+  innen -> dmz Port 22
+Verkehr ohne Freigabe (Hinweis auf Fehler oder Umgehung): keiner
+Die Daten dieses Beispiels sind erfunden (keine Messung).

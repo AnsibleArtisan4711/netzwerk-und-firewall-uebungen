@@ -1,0 +1,48 @@
+
+## 1. Freiraumdämpfung (FSPL) und Reichweite: 2,4 GHz gegen 5 GHz
+Freiraumdämpfung nach FSPL = 20 log10(d/km) + 20 log10(f/MHz) + 32,44 dB
+  2437 MHz:  10 m =  60.2 dB,  20 m =  66.2 dB,  40 m =  72.2 dB,  80 m =  78.2 dB
+  5180 MHz:  10 m =  66.7 dB,  20 m =  72.7 dB,  40 m =  78.8 dB,  80 m =  84.8 dB
+Verdopplung der Entfernung kostet jeweils 6,0 dB: 6.02 dB
+5 GHz dämpft bei gleicher Entfernung 6.5 dB mehr als 2,4 GHz
+Wände und Mehrwegeausbreitung kommen real hinzu; die Formel gilt nur für freie Sicht.
+
+## 2. Link-Budget: reicht der Empfangspegel für eine Datenrate?
+Entfernung 10 m: Empfangspegel  -58.7 dBm, SNR 33.3 dB -> gut (>25 dB)
+Entfernung 25 m: Empfangspegel  -66.7 dBm, SNR 25.3 dB -> gut (>25 dB)
+Entfernung 50 m: Empfangspegel  -72.7 dBm, SNR 19.3 dB -> brauchbar (15-25 dB)
+Annahmen: Sendeleistung 17 dBm, Antenne 3 dBi, eine Wand mit 12 dB, Rauschen -92 dBm; die Schwellen 25 und 15 dB sind Übungswerte. Alles ist Beispielrechnung, keine Messung.
+
+## 3. Kanalplanung: 2,4 GHz hat nur drei überlappungsfreie Kanäle, 5 GHz viele
+2,4 GHz Kanal -> Mittenfrequenz: 1=2412, 6=2437, 11=2462, 13=2472
+Bandbreite 20 MHz, Kanalabstand 5 MHz: Kanäle überlappen, wenn der Abstand unter 5 Kanälen liegt
+überlappungsfrei bei 20 MHz Breite: 1, 6, 11 (je 5 Kanäle Abstand)
+5 GHz Kanal -> Mittenfrequenz: 36=5180, 40=5200, 44=5220, 48=5240, 100=5500, 149=5745, 165=5825
+Kanalbreite verdoppeln: 20/40/80/160 MHz -> weniger überlappungsfreie Kanäle (Fachwissen)
+DFS-Kanäle (5 GHz, ca. 52-144) verlangen Radarerkennung; welche Kanäle in welchem Land erlaubt sind, regelt die jeweilige Regulierung (Fachwissen, bitte aktuell prüfen).
+
+## 4. Airtime: ein langsamer Client bremst alle (geteiltes Medium)
+alle schnell (300 Mbit/s)  Gesamtzeit 1.07 s -> Durchsatz je Client im Schnitt 75.0 Mbit/s
+einer langsam (6 Mbit/s)   Gesamtzeit 14.13 s -> Durchsatz je Client im Schnitt 5.7 Mbit/s
+Ein einziger Client mit niedriger Rate belegt die Funkzeit überproportional; Gegenmittel: niedrige Datenraten abschalten, Roaming fördern, Airtime-Fairness.
+
+## 5. WPA2-Personal: der Schlüssel wird nie übertragen, sondern aus Passwort und SSID abgeleitet (PBKDF2, 4096 Runden)
+PMK für Passwort "password", SSID "IEEE": f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e
+Übereinstimmung mit dem Prüfwert aus der IEEE-802.11i-Norm (Anhang H, Testvektor): True
+Gleiche SSID und gleiches Passwort ergeben immer denselben PMK; deshalb sind SSID-Namen wie "default" ein Risiko (vorberechnete Tabellen).
+
+## 6. Client-Isolation: Geräte im Gast-WLAN dürfen das Internet, aber einander nicht erreichen (Bridge-Filter)
+$ IN ntg1 ping -c1 -W1 10.23.70.12 | grep transmitted
+1 packets transmitted, 1 received, 0% packet loss, time 0ms
+--- Isolierung aktiv: Verkehr nur noch zum und vom Gateway (Port pg):
+$ IN ntg1 ping -c1 -W1 10.23.70.12 | grep transmitted
+1 packets transmitted, 0 received, 100% packet loss, time 0ms
+$ IN ntg1 ping -c1 -W1 10.23.70.1 | grep transmitted
+1 packets transmitted, 1 received, 0% packet loss, time 0ms
+Das entspricht der Funktion „Client Isolation“ eines Zugangspunktes; im echten Gerät setzt der Zugangspunkt sie selbst um. Hier ist es ein Modell auf einer Bridge, kein WLAN.
+
+## 7. SSID-zu-VLAN-Zuordnung prüfen: jede SSID gehört in genau ein VLAN, Gäste dürfen nicht ins Verwaltungs-VLAN
+Firma    ok
+Gast     ok
+Drucker  Befund: Gerät mit Personal-Schlüssel im Verwaltungs-VLAN (Schlüssel wird weitergegeben)
+Offen    Befund: keine Verschlüsselung; Gast/Test im Verwaltungs-VLAN
