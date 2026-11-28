@@ -1,0 +1,64 @@
+
+## 1. Zonenmodell als Tabelle: wer darf wohin (die Matrix ist die Vorgabe, nicht die Konfiguration)
+$ column -s, -t matrix.csv
+von         nach        dienst    erlaubt
+User        Server      tcp/443   ja
+User        Server      tcp/445   ja
+Management  Server      tcp/443   ja
+Management  User        tcp/3389  ja
+Gast        Server      tcp/443   nein
+Gast        User        tcp/3389  nein
+User        Management  tcp/22    nein
+Server      Management  tcp/22    nein
+Gast        Gast        tcp/80    ja
+Jede Zeile ist eine Aussage über Zonen. Alles, was nicht 'ja' ist, bleibt gesperrt (Standardverbot). Die Zonen: User (10.22.10.0/24), Server (.20), Management (.40), Gast (.50).
+
+## 2. Zonenfirewall aus der Matrix erzeugen (Modell wird Konfiguration) und gegen die Wirklichkeit prüfen
+$ grep -c accept zonen.nft | sed 's/^/Freigaben aus der Matrix: /'
+Freigaben aus der Matrix: 5
+$ bash pruefen.sh
+ok   User -> Server tcp/443 soll offen ist offen
+ok   User -> Server tcp/445 soll offen ist offen
+ok   Management -> Server tcp/443 soll offen ist offen
+ok   Management -> User tcp/3389 soll offen ist offen
+ok   Gast -> Server tcp/443 soll zu ist zu
+ok   Gast -> User tcp/3389 soll zu ist zu
+ok   User -> Management tcp/22 soll zu ist zu
+ok   Server -> Management tcp/22 soll zu ist zu
+Die Prüfung liest dieselbe Tabelle wie der Generator: Vorgabe, Konfiguration und Test stammen aus einer Quelle. Zeilen mit Quelle gleich Ziel (Gast zu Gast) betreffen die Zone selbst, nicht die Firewall.
+
+## 3. Ein Fehler: jemand ergänzt eine zu breite Regel 'Gast nach Server alle Dienste'
+$ bash pruefen.sh | grep -E 'ABW|Gast'
+ABW  Gast -> Server tcp/443 soll zu ist offen
+ok   Gast -> User tcp/3389 soll zu ist zu
+$ bash pruefen.sh | grep -c ABW | sed 's/^/Abweichungen nach dem Entfernen der Regel: /'
+Abweichungen nach dem Entfernen der Regel: 0
+Regeln, die nicht in der Matrix stehen, sind die typische Ursache für schleichend wachsende Rechte. Der Test findet sie, sobald er regelmäßig läuft (Modul 13).
+
+## 4. Ost-West innerhalb einer Zone: zwei Clients im selben Netz sehen sich ohne Filter
+$ IN fwu python3 tcp.py 10.22.10.11 3389
+offen: Verbindung von 10.22.10.10
+Beide Rechner liegen im selben Netz: der Verkehr läuft nur über den Switch (eine Bridge in einem eigenen Namensraum), die Zonenfirewall sieht ihn nie. Ein infizierter Rechner kann alle Nachbarn derselben Zone erreichen.
+
+## 5. Mikrosegmentierung: Filter auf der Bridge verbietet Verkehr zwischen Teilnehmern derselben Zone (Client-Isolation, Filter im Switch)
+$ IN fwu python3 tcp.py 10.22.10.11 3389
+gefiltert (keine Antwort: Drop)
+$ IN fwu python3 tcp.py 10.22.20.10 443
+offen: Verbindung von 10.22.10.10
+Der Verkehr in die Server-Zone läuft weiter (er verlässt die Zone über die Firewall); der Nachbar in derselben Zone ist gesperrt. In Rechenzentren übernimmt das die virtuelle Switch-Ebene oder die Host-Firewall; die Idee ist dieselbe.
+
+## 6. Zero-Trust-Entscheidung als Modell: nicht die Zone entscheidet, sondern Identität, Gerätezustand und Ziel (erfundene Regeln)
+anna  verwaltet  patch=True  mfa=True  -> erp   : erlaubt
+anna  verwaltet  patch=True  mfa=False -> erp   : verweigert (MFA fehlt)
+anna  privat     patch=True  mfa=True  -> erp   : verweigert (Gerät nicht verwaltet)
+ben   verwaltet  patch=False mfa=True  -> wiki  : verweigert (Gerät nicht aktuell)
+ben   verwaltet  patch=True  mfa=False -> erp   : verweigert (kein Recht auf erp)
+ben   verwaltet  patch=True  mfa=False -> wiki  : erlaubt
+Zero Trust heißt: jede Anfrage wird einzeln anhand von Identität, Gerät und Ziel entschieden; die Netzlage allein begründet kein Vertrauen. Das Modell zeigt nur die Logik; es läuft kein Zero-Trust-Produkt.
+
+## 7. Segmentierungs-Fehlersuche: welche Zone ist falsch verdrahtet? Adresse gegen Zone vergleichen
+u0  10.22.10.10   ok
+s0  10.22.20.10   ok
+m0  10.22.50.20   FALSCH: Adresse gehört nicht in 10.22.40.0/24
+g0  10.22.50.10   ok
+Ein Rechner mit der Adresse einer anderen Zone fällt unter deren Regeln (hier Management-Anschluss mit Gast-Adresse). Bei Segmentierungsfehlern zuerst Anschluss, Adresse und Gateway vergleichen, dann die Regeln.

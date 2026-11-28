@@ -1,0 +1,80 @@
+
+## 1. Lab Regeltest: Fehler 1, eine Sperrregel steht vor der Freigabe
+$ bash diagnose.sh fwc 10.22.2.10 443
+1 Route    ok (10.22.2.10 via 10.22.1.1 dev)
+2 Ping     keine Antwort -> ICMP gesperrt oder Weg gestört (Rückroute? Firewall?)
+3 Port     keine Antwort -> Firewall verwirft oder Rückweg fehlt (Zähler und Mitschnitt vergleichen)
+$ IN fwf nft list chain inet lab weiter | grep -E 'R005|R010' | sed -E 's/^\s+//; s/counter packets ([0-9]+) bytes [0-9]+/Treffer \1/'
+iifname "f_c" tcp dport 443 Treffer 1 drop comment "R005 gesperrt-test"
+iifname "f_c" oifname "f_d" tcp dport { 80, 443 } Treffer 0 accept comment "R010 user-web"
+Diagnose: Die Sperrregel R005 steht über der Freigabe R010 und hat die Treffer; R010 nicht. Behebung: die Regel an die richtige Stelle setzen oder entfernen.
+$ bash diagnose.sh fwc 10.22.2.10 443 | tail -1
+3 Port     ok (offen: Verbindung von 10.22.1.10)
+
+## 2. Lab NAT/Port Forwarding: Fehler 2, DNAT ohne passende Filterregel
+$ IN fwo python3 tcp.py 203.0.113.1 8443
+gefiltert (keine Antwort: Drop)
+$ IN fwf nft list chain ip nat vor | grep -c dnat | sed 's/^/NAT-Regeln: /'
+NAT-Regeln: 1
+$ IN fwf nft list chain inet lab weiter | grep -E 'R999' | sed -E 's/^\s+//; s/counter packets ([0-9]+) bytes [0-9]+/Treffer \1/'
+Treffer 3 drop comment "R999 standardverbot"
+Diagnose: Die NAT-Regel ist da, das Paket erreicht aber R999 (Standardverbot): der Filter prüft nach der Übersetzung das Ziel 10.22.2.10:443 aus der Zone 'außen', und dafür gibt es keine Freigabe. Behebung: eine Regel für das übersetzte Ziel.
+$ IN fwo python3 tcp.py 203.0.113.1 8443
+offen: Verbindung von 203.0.113.10
+
+## 3. Lab DMZ-Webserver: Fehler 3, der Dienst ist nur an localhost gebunden
+$ bash diagnose.sh fwc 10.22.2.10 80
+1 Route    ok (10.22.2.10 via 10.22.1.1 dev)
+2 Ping     keine Antwort -> ICMP gesperrt oder Weg gestört (Rückroute? Firewall?)
+3 Port     RST -> Ziel erreichbar, aber kein Dienst auf dem Port (ss -ltn am Ziel; Dienst an die richtige Adresse gebunden?)
+$ IN fwd ss -ltn | grep ':80 ' | awk '{print $4}'
+127.0.0.1:80
+Diagnose: Der Port antwortet mit RST (zu): die Firewall hat durchgelassen, der Dienst hört nur auf 127.0.0.1:80. Behebung im Dienst (Bindeadresse), nicht in der Firewall.
+$ bash diagnose.sh fwc 10.22.2.10 80 | tail -1
+3 Port     ok (offen: Verbindung von 10.22.1.10)
+
+## 4. Lab Netzdesign: Fehler 4, die Rückroute im Server fehlt
+$ bash diagnose.sh fwc 10.22.2.10 443
+1 Route    ok (10.22.2.10 via 10.22.1.1 dev)
+2 Ping     keine Antwort -> ICMP gesperrt oder Weg gestört (Rückroute? Firewall?)
+3 Port     keine Antwort -> Firewall verwirft oder Rückweg fehlt (Zähler und Mitschnitt vergleichen)
+$ sed -E 's/^[0-9:.]+ //; s/, (seq|ack|win|options|length).*//; s/\.[0-9]{5} >/.N >/' rr.txt | sort -u
+
+IP 10.22.1.10.N > 10.22.2.10.443: Flags [S]
+Diagnose: Das SYN kommt am Server an (Mitschnitt auf d0), die Antwort geht aber nicht zurück: der Server kennt keinen Weg ins Clientnetz. Behebung: Standardroute oder Route 10.22.1.0/24 über 10.22.2.1.
+$ bash diagnose.sh fwc 10.22.2.10 443 | tail -1
+3 Port     ok (offen: Verbindung von 10.22.1.10)
+
+## 5. Lab Logging-Analyse: Fehler 5, die Log-Regel steht hinter dem Verwerfen
+$ wc -l < nf1.txt | sed 's/^/Protokollzeilen bei Log-Regel an erster Stelle: /'
+Protokollzeilen bei Log-Regel an erster Stelle: 1
+$ IN fwf nft list chain inet lab weiter | grep -E '3306' | sed -E 's/^\s+//; s/counter packets ([0-9]+) bytes [0-9]+/Treffer \1/'
+tcp dport 3306 log prefix "SQL " group 7
+tcp dport 3306 Treffer 1 drop comment "R900 sql-sperre"
+Diagnose: Die Log-Regel (log group 7) steht oben und zeichnet auf; die Sperrregel hat die Treffer. Stünde die Log-Regel hinter der Sperrregel, bliebe das Protokoll leer, weil das verworfene Paket sie nie erreicht (Regelreihenfolge, Modul 11).
+
+## 6. Lab VPN-Zugriff: Fehler 6, der Client trägt ein Zertifikat einer fremden Zertifizierungsstelle
+$ grep -ciE 'Initialization Sequence Completed' ovc.log | sed 's/^/Erfolgreiche Verbindungen: /'
+Erfolgreiche Verbindungen: 0
+$ grep -iE 'verify|certificate|TLS Error' ovs.log | sed -E 's/^[0-9-]+ [0-9:]+ //; s/\[AF_INET\][0-9.:]+//; s/[0-9.]+:[0-9]+ //' | sort -u | head -3 | cut -c1-120
+OpenSSL: error:0A000086:SSL routines::certificate verify failed:
+TLS Error: TLS handshake failed
+TLS Error: TLS object -> incoming plaintext read error
+Diagnose: Der Server lehnt das Zertifikat ab, weil es nicht von der eigenen CA stammt. Der Port ist erreichbar (die Meldung kommt vom Server selbst), also liegt der Fehler beim Vertrauen und nicht in der Firewall. Behebung: Zertifikat der richtigen CA ausstellen.
+
+## 7. Lab Failover-Test: Fehler 7, beide Firewalls haben verschiedene VRRP-Kennungen und halten beide die virtuelle Adresse
+$ for r in 1 2; do echo "Firewall $r hält die virtuelle Adresse: $(ip -n fwx$r -4 addr show e0 | grep -c '10.22.70.1/')"; done
+Firewall 1 hält die virtuelle Adresse: 1
+Firewall 2 hält die virtuelle Adresse: 1
+Diagnose: Beide Firewalls halten die Adresse, weil sie verschiedene Kennungen (51 und 52) benutzen und einander nicht als Partner erkennen. Behebung: dieselbe virtual_router_id und dieselben Authentifizierungsangaben auf beiden Seiten; danach genau ein Master.
+
+## 8. Praxis-Troubleshooting: das Runbook (diagnose.sh) gegen mehrere Verbindungen
+$ bash diagnose.sh fwc 203.0.113.10 80 | tail -2
+2 Ping     ok
+3 Port     RST -> Ziel erreichbar, aber kein Dienst auf dem Port (ss -ltn am Ziel; Dienst an die richtige Adresse gebunden?)
+$ bash diagnose.sh fwc 10.22.2.10 22 | tail -1
+3 Port     keine Antwort -> Firewall verwirft oder Rückweg fehlt (Zähler und Mitschnitt vergleichen)
+$ bash diagnose.sh fwc 192.0.2.99 80 | head -2
+1 Route    ok (192.0.2.99 via 10.22.1.1 dev)
+2 Ping     keine Antwort -> ICMP gesperrt oder Weg gestört (Rückroute? Firewall?)
+Die Reihenfolge Route, Ping, Port grenzt die Schicht ein, bevor man Regeln anfasst. Jede Meldung nennt den nächsten Prüfschritt. Das Runbook ersetzt keine Erfahrung, hilft aber dem Dienst am Wochenende, systematisch vorzugehen.

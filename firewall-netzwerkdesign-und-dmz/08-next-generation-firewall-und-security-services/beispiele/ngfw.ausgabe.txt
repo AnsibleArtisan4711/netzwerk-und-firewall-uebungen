@@ -1,0 +1,63 @@
+
+## 1. Verkehr erzeugen und an der Firewall mitschneiden (ein Mitschnitt, mehrere Anwendungen)
+$ tcpdump -nn -r ngfw.pcap 2>/dev/null | wc -l | sed 's/^/Pakete im Mitschnitt: /'
+Pakete im Mitschnitt: 62
+Der Verkehr geht an einen Webserver (Port 8081), einen Dienst mit SSH-Banner (Port 2222) und einen DNS-Port (53); geprüft wird erst im nächsten Schritt, vom Mitschnitt aus (Modus IDS: beobachten und melden, nicht eingreifen).
+
+## 2. Anwendungserkennung statt Portnummer: Suricata erkennt das Protokoll am Inhalt
+$ grep -o 'app_proto":"[a-z]*"' slog/eve.json | sort | uniq -c | sed -E 's/^ +//'
+2 app_proto":"dns"
+13 app_proto":"http"
+2 app_proto":"ssh"
+$ grep 'event_type":"flow' slog/eve.json | python3 -c "
+import sys, json
+for l in sys.stdin:
+    e = json.loads(l)
+    if e.get('dest_port') in (8081, 2222): print('Zielport %s: erkannt als %s' % (e['dest_port'], e.get('app_proto')))
+" | sort -u
+Zielport 2222: erkannt als ssh
+Zielport 8081: erkannt als http
+Der SSH-Dienst hört hier auf Port 2222: eine reine Portregel hielte ihn für unbekannt, die Inhaltserkennung nennt ihn SSH. Das ist der Kern von Application Control: Regeln auf die Anwendung statt auf den Port.
+
+## 3. Meldungen: URL-Kategorie, Werkzeug-Erkennung, Angriffsmuster, Testzeichenfolge, DNS
+$ sed -E 's/^[0-9/:. -]+  //; s/ \[Classification.*//; s/\{TCP\}|\{UDP\}//' slog/fast.log | sed -E 's/\[\*\*\] \[1:(20000[0-9]+):1\] /\1 /; s/ \[\*\*\]//' | sort -u | cut -c1-110
+2000001 LAB App SSH (auf beliebigem Port)
+2000002 LAB URL-Kategorie Gluecksspiel
+2000003 LAB Werkzeug sqlmap
+2000004 LAB SQL-Injection-Muster
+2000005 LAB Testzeichenfolge (Malware-Ersatz)
+2000006 LAB DNS bad.example
+Jede Meldung hat eine Signatur-ID (sid), eine Beschreibung und die beteiligten Adressen. Im Modus IDS bleibt der Verkehr unberührt; die Meldung geht ins Protokoll (Modul 11).
+
+## 4. IPS: dieselben Regeln mit Aktion drop (Modell, nicht ausgeführt: nfqueue fehlt im Kernel des Containers)
+Signatur                           Aktion   Folge für die Verbindung
+LAB App SSH                        alert    nur Meldung
+LAB URL-Kategorie Gluecksspiel     drop     Paket verworfen, Verbindung bricht ab (nur im Inline-Modus)
+LAB SQL-Injection-Muster           drop     Paket verworfen, Verbindung bricht ab (nur im Inline-Modus)
+LAB Testzeichenfolge               drop     Paket verworfen, Verbindung bricht ab (nur im Inline-Modus)
+LAB DNS bad.example                reject   Verbindung aktiv abgelehnt
+Inline (IPS) sitzt das Gerät im Datenweg: Fehlalarme (False Positives) unterbrechen dann echten Verkehr. Deshalb zuerst im Beobachtungsmodus (IDS) einstellen, erst später auf drop stellen.
+
+## 5. Schadsoftware-Schutz: Dateisignatur (Hash) und Inhalt prüfen, Ausnahme für bekannt Gutes
+bericht.txt  sha256 be2ce60decb5... frei (Hash unbekannt, kein Urteil über Unbekanntes)
+test.txt     sha256 97035998dfde... GESPERRT: Testzeichenfolge
+neu.bin      sha256 69d7bb9c0536... frei (Hash unbekannt, kein Urteil über Unbekanntes)
+Hash-Listen erkennen nur Bekanntes; Neues braucht Verhaltensprüfung (Sandbox), die hier nicht läuft. Die Zeichenfolge ist die Testzeichenfolge der Antivirus-Branche und kein Schadcode.
+
+## 6. TLS-Inspektion: die Firewall tritt als Mittelsmann auf und braucht dafür eine CA, der der Client vertraut
+$ IN fwc curl -s --max-time 3 --resolve inspect.lab.example:4443:10.22.2.10 https://inspect.lab.example:4443/ 2>&1 | head -1; echo Rückgabewert curl: ${PIPESTATUS[0]}
+Rückgabewert curl: 60
+$ IN fwc curl -s --max-time 3 --cacert ca.crt --resolve inspect.lab.example:4443:10.22.2.10 https://inspect.lab.example:4443/ -o /dev/null -w 'HTTP %{http_code}, Prüfung des Zertifikats: %{ssl_verify_result}\n'
+HTTP 200, Prüfung des Zertifikats: 0
+Ohne die CA im Zertifikatsspeicher des Clients (Rückgabewert 60) lehnt der Client das Zertifikat ab; mit der CA ist die Kette gültig. Eine Firewall mit TLS-Inspektion verteilt ihre CA deshalb an alle Clients. Nachteile: Datenschutz und Betriebsrecht klären (Mitbestimmung), Banken und Gesundheitsdaten meist ausnehmen, Pinning-Anwendungen brechen.
+
+## 7. User-ID als Modell: Adressen im Protokoll werden Anmeldeereignissen zugeordnet (erfundene Daten)
+08:15 10.22.1.10  anna   LAB URL-Kategorie Gluecksspiel
+08:40 10.22.1.11  ben    LAB Werkzeug sqlmap
+13:05 10.22.1.10  cara   LAB DNS bad.example
+Dieselbe Adresse gehört zu verschiedenen Zeiten verschiedenen Personen (DHCP, geteilte Rechner): eine Zuordnung ohne Zeitbezug wäre falsch. Rechtliche Vorgaben zur Auswertung personenbezogener Protokolle sind zu klären (hier nicht geprüft).
+
+## 8. NGFW-Fehlersuche: Fehlalarm erkennen und Regel anpassen
+$ grep -c 'sqlmap' slog/fast.log | sed 's/^/Treffer der Regel Werkzeug sqlmap: /'
+Treffer der Regel Werkzeug sqlmap: 1
+Frage bei jedem Treffer: Stimmt die Beschreibung (Signatur) zum Verkehr? Ist das Ziel wirklich verwundbar? Gehört die Quelle zu einem erlaubten Test? Falsch ausgelöste Regeln werden mit einer Ausnahme für Quelle und Signatur entschärft (nicht global abgeschaltet) und das dokumentiert.

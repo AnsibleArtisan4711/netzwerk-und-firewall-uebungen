@@ -1,0 +1,67 @@
+
+## 1. Web-Publishing: nginx in der DMZ beendet TLS und reicht Anfragen an das Backend innen weiter
+$ IN fwo curl -s --max-time 3 --cacert ca.crt --resolve shop.lab.example:443:10.22.2.10 https://shop.lab.example/
+Backend 1
+$ IN fwo curl -s -D - -o /dev/null --max-time 3 --cacert ca.crt --resolve shop.lab.example:443:10.22.2.10 https://shop.lab.example/ | grep -iE '^(HTTP|server)'
+HTTP/1.1 200 OK
+Server: nginx
+Der Client verbindet sich nur mit dem Proxy; das Zertifikat liegt in der DMZ, das Backend spricht intern unverschlüsselt (in der Praxis auch dort TLS erwägen). server_tokens off versteckt die Version im Kopf 'Server'.
+
+## 2. API-Publishing: Token prüfen und Rate begrenzen (2 Anfragen pro Sekunde, Burst 2)
+$ c https://shop.lab.example/api/x
+401
+$ c -H 'Authorization: Bearer lab-token' https://shop.lab.example/api/x
+200
+--- 8 schnelle Anfragen mit Token:
+2 200
+6 429
+Ohne Token: 401. Mit Token die ersten Anfragen 200, danach 429 (zu viele Anfragen). Das schützt das Backend vor Überlast und Durchprobieren; die Grenzwerte sind Beispielwerte. Das Token ist ein Laborwert.
+
+## 3. DNS in der DMZ: zwei Sichten (Split DNS), außen die öffentliche, innen die interne Adresse
+$ IN fwo dig +short +time=2 +tries=1 @10.22.2.10 -p 5353 shop.lab.example
+203.0.113.1
+$ IN fwc dig +short +time=2 +tries=1 @10.22.1.10 -p 5353 shop.lab.example
+10.22.2.10
+$ IN fwo dig +short +time=2 +tries=1 @10.22.2.10 -p 5353 intern.lab.example; echo "(leer: der externe Server kennt den internen Namen nicht)"
+(leer: der externe Server kennt den internen Namen nicht)
+Derselbe Name liefert außen die öffentliche Adresse und innen die interne (das vermeidet auch das Hairpin-Problem aus Modul 5). Der externe DNS-Server in der DMZ enthält nur, was öffentlich sein darf.
+
+## 4. Musterfilter (WAF-Idee): einfache Regeln in nginx weisen offensichtliche Angriffsmuster ab
+$ c 'https://shop.lab.example/'
+200
+$ c 'https://shop.lab.example/a?id=1%20union%20select%20passwort'
+403
+$ c --path-as-is 'https://shop.lab.example/../../etc/passwd'
+400
+$ c -A 'sqlmap/1.7' https://shop.lab.example/
+403
+Normale Anfrage 200, Muster mit union select, Verzeichniswechsel und Werkzeug-Kennung 403. Das sind drei einfache Muster, keine Web Application Firewall: ModSecurity oder ein Herstellerprodukt wurden nicht eingesetzt. Reine Musterlisten werden umgangen und erzeugen Fehlalarme; sie ergänzen, ersetzen aber keine sichere Anwendung.
+
+## 5. Lastverteilung mit haproxy: zwei Backends, Gesundheitsprüfung nimmt ein ausgefallenes aus der Verteilung
+--- 6 Anfragen, beide Backends gesund:
+3 Backend 1
+3 Backend 2
+--- Backend 2 ist ausgefallen; nach der Gesundheitsprüfung (alle 0,5 s, 2 Fehler):
+6 Backend 1
+Die Gesundheitsprüfung (check) erkennt den Ausfall und schickt keine Anfragen mehr dorthin; Nutzer merken höchstens einzelne fehlgeschlagene Anfragen in den ersten Sekunden. Sitzungsbindung, Zustandsprüfung auf Anwendungsebene und Hochverfügbarkeit des Lastverteilers selbst (Modul 12) sind hier nicht gezeigt.
+
+## 6. Zugriffspfade Proxy - App - Datenbank: nur die vorgesehenen Wege sind offen
+ok   Proxy -> App 9001                        soll offen ist offen
+ok   Proxy -> Datenbank 5432                  soll zu    ist zu
+ok   aussen -> App direkt                     soll zu    ist zu
+ok   aussen -> Proxy 443                      soll offen ist offen
+ok   DMZ -> aussen (Server initiiert)         soll zu    ist zu
+Bilanz: 5 wie erwartet, 0 Abweichungen
+Die Datenbank ist nur aus der App-Schicht erreichbar, nie aus der DMZ: jede Stufe spricht nur mit der nächsten. In diesem Labor liegen App und Datenbank aus Platzgründen auf demselben Namensraum, die Regeln zwischen ihnen wurden nicht gezeigt.
+
+## 7. Fehlersuche: 502 (Backend nicht erreichbar) gegen 504 (Backend antwortet nicht)
+$ c https://shop.lab.example/
+502
+$ grep -c 'Connection refused' ng/error.log | sed 's/^/Fehlermeldungen Connection refused im Fehlerprotokoll: /'
+Fehlermeldungen Connection refused im Fehlerprotokoll: 1
+$ c https://shop.lab.example/
+504
+$ grep -c 'timed out' ng/error.log | sed 's/^/Fehlermeldungen timed out im Fehlerprotokoll: /'
+Fehlermeldungen timed out im Fehlerprotokoll: 1
+502: Der Proxy erreicht das Backend, bekommt aber sofort eine Ablehnung (Dienst steht, Port zu). 504: Es gibt gar keine Antwort (Drop durch eine Firewall, Route fehlt, Dienst hängt). Im ersten Fall den Dienst prüfen, im zweiten die Firewall-Zähler.
+Mail-Relay in der DMZ: siehe Modul 4, Schritt 5 (Modell eines Gateways, das nur die eigene Domäne annimmt).

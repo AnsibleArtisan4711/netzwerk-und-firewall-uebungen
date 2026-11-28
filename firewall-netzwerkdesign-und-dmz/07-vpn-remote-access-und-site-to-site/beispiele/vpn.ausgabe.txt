@@ -1,0 +1,67 @@
+
+## 1. Eigene Zertifizierungsstelle und Zertifikate für Server, Nutzer anna und Standort B (EC P-256, Laufzeit 30 Tage)
+$ for n in server anna standort-b; do openssl x509 -in $n.crt -noout -subject -ext extendedKeyUsage | tr '\n' ' ' | sed -E 's/X509v3 Extended Key Usage: *//'; echo; done
+subject=CN = server TLS Web Server Authentication 
+subject=CN = anna TLS Web Client Authentication 
+subject=CN = standort-b TLS Web Client Authentication 
+Server- und Clientzertifikate haben getrennte Verwendungszwecke (serverAuth, clientAuth): ein Nutzerzertifikat kann sich nicht als Server ausgeben (--remote-cert-tls prüft das). Private Schlüssel (*.key) werden nicht ausgegeben.
+
+## 2. Remote-Access-VPN mit Split Tunnel: nur das DMZ-Netz läuft durch den Tunnel
+$ IN fwo ping -c1 -W2 10.99.0.1 | grep transmitted
+1 packets transmitted, 1 received, 0% packet loss, time 0ms
+$ IN fwo ip route | grep -E 'tun1' | sed -E 's/ proto kernel scope link//; s/ src [0-9.]+//' | sort
+10.22.2.0/24 via 10.99.0.1 dev tun1 
+10.99.0.0/24 dev tun1 
+$ IN fwo python3 tcp.py 10.22.2.10 443
+offen: Verbindung von 10.99.0.10
+$ IN fwo python3 tcp.py 10.22.2.10 22
+gefiltert (keine Antwort: Drop)
+$ IN fwo ip route get 8.8.8.8 | head -1 | cut -c1-70
+RTNETLINK answers: Network is unreachable
+Der Client bekommt aus der Tunnelzuteilung 10.99.0.10 und nur die Route in das DMZ-Netz (Split Tunnel). Web-Zugriff erlaubt, SSH nicht (Filterregel auf der Tunnelschnittstelle). Für 8.8.8.8 gibt es keine Route (in diesem Labor ist die Außenwelt nur ein Netz); in einem echten Netz nähme dieser Verkehr den normalen Weg am Tunnel vorbei.
+
+## 3. Full Tunnel: der Server schiebt die Standardroute in den Tunnel, aller Verkehr läuft über die Firewall
+$ IN fwo ip route | grep -E '^(0.0.0.0/1|128.0.0.0/1|default)' | sed -E 's/ proto kernel scope link//; s/ src [0-9.]+//' | sort
+0.0.0.0/1 via 10.99.0.1 dev tun1 
+128.0.0.0/1 via 10.99.0.1 dev tun1 
+$ IN fwo ip route get 8.8.8.8 | head -1 | cut -c1-70
+8.8.8.8 via 10.99.0.1 dev tun1 src 10.99.0.10 uid 0 
+Full Tunnel: die Hälften 0.0.0.0/1 und 128.0.0.0/1 sind spezifischer als die alte Default Route und schicken alles in den Tunnel; die Route zum VPN-Server selbst bleibt am Tunnel vorbei. Vorteil: zentrale Kontrolle und Protokollierung; Nachteil: Last und Bandbreite an der Firewall.
+
+## 4. Site-to-Site: Standort B und LAN A sehen sich über den Tunnel (Server: iroute für das Netz hinter B)
+$ IN fwl ping -c2 -W2 10.22.1.10 | grep transmitted
+2 packets transmitted, 2 received, 0% packet loss, time 1008ms
+$ IN fwc ping -c1 -W2 10.22.7.10 | grep transmitted
+1 packets transmitted, 1 received, 0% packet loss, time 0ms
+$ IN fwl python3 tcp.py 10.22.1.10 22
+offen: Verbindung von 10.22.7.10
+$ IN fwl python3 tcp.py 10.22.2.10 22
+Fehler: Network is unreachable
+Das LAN von Standort B (10.22.7.0/24) erreicht das LAN A (10.22.1.0/24) in beide Richtungen; die DMZ ist für Standort B nicht freigegeben. Der Tunnel ersetzt keine Filterregeln: jede Richtung ist eine eigene Regel (Vorlagen 'standort-b-zu-lan-a', 'lan-a-zu-standort-b').
+
+## 5. Der Mitschnitt auf der Unterlage zeigt nur verschlüsselten UDP-Verkehr
+$ grep -c 'ICMP' vpn.txt | sed 's/^/ICMP-Pakete im Mitschnitt: /'
+ICMP-Pakete im Mitschnitt: 0
+$ grep -oE '198.51.100.[12]\.[0-9]+ > 198.51.100.[12]\.[0-9]+: UDP' vpn.txt | sed -E 's/\.[0-9]{5} /.N /' | sort | uniq -c | sed -E 's/^ +//' | head -2
+3 198.51.100.1.1194 > 198.51.100.2.57829: UDP
+3 198.51.100.2.N > 198.51.100.1.1194: UDP
+Auf der Strecke zwischen den Standorten ist nur UDP (Port 1194) zu sehen; Adressen und Inhalte der Pakete im Tunnel sind verschlüsselt. Ein Mitschnitt ist deshalb nur an den Tunnelenden (tun-Schnittstellen) aussagekräftig.
+
+## 6. MFA als Modell: einmaliges Passwort nach RFC 6238 (TOTP), geprüft mit dem Testwert der Norm
+Testwert RFC 6238 (Zeit 59, 8 Stellen, SHA-1): 94287082 (erwartet 94287082)
+Code für Zeitpunkt T:         674760
+Prüfung im selben Fenster:    ok
+Prüfung 60 s später:          abgelehnt (Code abgelaufen)
+MFA ergänzt das Zertifikat um einen zweiten Faktor; in der Praxis prüft ein RADIUS-/IdP-Dienst den Code. Hier läuft nur die Rechnung, kein Server.
+
+## 7. IPsec/IKE als Modell (strongSwan ist nicht installiert, nichts ausgeführt): Vorschlagsabgleich der beiden Seiten
+Gegenstelle B1 (passt)           Phase 1: ['aes256-sha256-modp2048']; Phase 2: ['aes256-sha256'] -> Tunnel steht
+Gegenstelle B2 (ESP weicht ab)   Phase 2 (ESP): kein gemeinsamer Vorschlag (NO_PROPOSAL_CHOSEN) -> Tunnel kommt nicht zustande
+Die Bezeichnungen der Algorithmen sind Beispiele; Phase 1 baut den geschützten Kanal (IKE SA) auf, Phase 2 die Datentunnel (Child SA/ESP). Welche Verfahren aktuell empfohlen sind, ist nicht geprüft.
+
+## 8. VPN-Fehlersuche: UDP-Port 1194 wird gesperrt, der Client meldet den Fehler im Protokoll
+$ bash ovclient.sh fwb standort-b 198.51.100.1 --tls-timeout 2 --connect-retry-max 1 --connect-timeout 2
+Verbindung von standort-b kam nicht zustande
+$ grep -E 'TLS Error|timed out|unsuccessful' ov-standort-b.log | sed -E 's/^[0-9-]+ [0-9:]+ //; s/\[AF_INET\][0-9.:]+//' | sort -u | head -3 | cut -c1-110
+All connections have been connect-retry-max (1) times unsuccessful, exiting
+Typische Reihenfolge der Fehlersuche: Ist der Port erreichbar (Firewall, NAT)? Passt die Uhrzeit (Zertifikate sind zeitlich gültig)? Vertrauen beide Seiten derselben CA? Passen Verwendungszweck und Namen? Das Protokoll (--verb 3) nennt meist den Grund.

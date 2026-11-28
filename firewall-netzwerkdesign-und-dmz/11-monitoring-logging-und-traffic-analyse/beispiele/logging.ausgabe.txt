@@ -1,0 +1,63 @@
+
+## 1. Verworfene Pakete protokollieren (nflog) und zu einer Tabelle auswerten
+$ python3 deny_tabelle.py
+11 verworfene Verbindungsversuche (SYN)
+Zielport 21    1; Zielport 22    1; Zielport 23    1; Zielport 25    1; Zielport 110   1; Zielport 143   1; Zielport 445   1; Zielport 993   1; Zielport 3389  1; Zielport 5900  1; Zielport 8080  1
+Jede Zeile des nflog-Mitschnitts ist ein verworfenes Paket mit Zeit, Quelle, Ziel und Port. In einer echten Firewall liefert das Gerät diese Tabelle als Protokoll; hier entsteht sie aus tcpdump auf der nflog-Schnittstelle.
+
+## 2. Traffic-Log aus conntrack: Verbindungen mit Paket- und Bytezählern
+$ IN fwf conntrack -L 2>/dev/null | grep 'dport=443 ' | grep 'bytes=' | sed -E 's/^tcp +[0-9]+ [0-9]+ //; s/ (id|mark|use)=[0-9]+//g; s/sport=[0-9]{5}/sport=N/g' | cut -c1-200 | sort -t= -k8 | tail -1
+CLOSE src=10.22.1.10 dst=10.22.2.10 sport=N dport=443 packets=7 bytes=20360 src=10.22.2.10 dst=10.22.1.10 sport=443 dport=53596 packets=5 bytes=294 [ASSURED]
+Der Eintrag enthält Pakete und Bytes je Richtung (packets=, bytes=); beim Verbindungsende (conntrack -E, Ereignis DESTROY) wird derselbe Satz ausgegeben. Daraus entstehen Volumenstatistiken ohne Inhalt. Die Zähler brauchen net.netfilter.nf_conntrack_acct=1, sonst fehlen sie.
+
+## 3. Threat-Log: Suricata wertet einen Mitschnitt mit Regeln aus und schreibt Ereignisse (JSON)
+$ grep '"event_type":"alert"' slog/eve.json | python3 -c "
+import sys, json
+for l in sys.stdin:
+    e = json.loads(l); print('%s -> %s  sid %s  %s  (Aktion: %s)' % (e['src_ip'], e['dest_ip'], e['alert']['signature_id'], e['alert']['signature'], e['alert']['action']))" | sort -u
+10.22.1.10 -> 10.22.2.10  sid 3000001  LAB Werkzeug sqlmap  (Aktion: allowed)
+10.22.1.10 -> 10.22.2.10  sid 3000002  LAB Testzeichenfolge  (Aktion: allowed)
+Das Threat-Log nennt Signatur, Quelle, Ziel und die Aktion (hier allowed: nur beobachtet, nicht blockiert).
+
+## 4. Sitzungstabelle: Zustände und Verbindungen je Quelle (conntrack -L)
+$ IN fwf conntrack -L 2>/dev/null | awk '{print $1, $4}' | sort | uniq -c | sed -E 's/^ +//' | head -5
+3 tcp CLOSE
+2 tcp TIME_WAIT
+$ IN fwf conntrack -C | sed 's/^/Einträge in der Sitzungstabelle: /'
+Einträge in der Sitzungstabelle: 5
+Die Tabelle zeigt, was die Firewall gerade kennt. Wächst sie dauernd an, fehlt das Verbindungsende (Zeitgrenzen, Angriffe mit halboffenen Verbindungen). Ein voller Zustandsspeicher lässt neue Verbindungen scheitern (Modul 12).
+
+## 5. Mitschnitt gezielt: Filter beim Aufnehmen halten die Datei klein, Auswertung danach
+$ tcpdump -nn -r cap.pcap 2>/dev/null | grep -oE '> 10.22.2.10\.[0-9]+' | sort | uniq -c | sed -E 's/^ +//'
+4 > 10.22.2.10.443
+4 > 10.22.2.10.80
+Der Aufnahmefilter (hier Port 80 oder 443) hat Port 22 weggelassen; aufgenommen wird auf der Seite der DMZ. Mitschnitte enthalten Inhalte und Zugangsdaten: Zugriff beschränken, kurz aufbewahren, rechtliche Vorgaben beachten.
+
+## 6. Aufbewahrung rechnen: Ereignisse pro Sekunde, Größe je Ereignis, Tage (Beispielwerte)
+Verbindungsprotokoll    300 Ereignisse/s x  250 Byte x  90 Tage =   583.2 GB (unkomprimiert)
+Bedrohungsprotokoll       5 Ereignisse/s x 1200 Byte x 365 Tage =   189.2 GB (unkomprimiert)
+Verworfene Pakete       800 Ereignisse/s x  180 Byte x  30 Tage =   373.2 GB (unkomprimiert)
+Faustregel: Menge = Ereignisse/s x Größe x Sekunden. Aufbewahrungsfristen ergeben sich aus Recht, Vertrag und Betrieb und sind hier nicht geprüft; Kompression und Verdichtung (Aggregation) senken den Bedarf.
+
+## 7. Korrelation (SIEM-Idee): viele verworfene Ziele einer Quelle in kurzer Zeit sind ein Portscan
+$ python3 korrelation.py
+Quelle 10.22.1.10: 30 verschiedene Zielports abgewiesen -> ALARM: mögliche Portsuche (Schwelle 10)
+Eine einzelne verworfene Verbindung ist unauffällig; erst die Menge verschiedener Ziele einer Quelle fällt auf. Das Beispiel ist eine Regel in Python, kein SIEM-Produkt. Schwellen müssen am echten Verkehr eingestellt werden (Fehlalarme bei Überwachungswerkzeugen).
+
+## 8. NetFlow/IPFIX und Dashboard: Flussdaten als Modell aus conntrack, Top-Talker
+Quelle       Ziel           Port         Bytes  Anteil
+10.22.1.12   203.0.113.10   443        5200000   96.8 % #######################################
+10.22.1.11   10.22.2.10     443         150000    2.8 % #
+10.22.1.10   10.22.2.10     443          20500    0.4 % #
+10.22.1.10   10.22.2.10     80             600    0.0 % #
+NetFlow/IPFIX exportieren genau solche Flussdatensätze (Quelle, Ziel, Port, Bytes, Pakete) an einen Sammler. Es wurde kein Export ausgeführt; die Zahlen sind erfunden.
+
+## 9. Alarmregel: Schwelle über ein Zeitfenster, gegen Dauerfeuer entprellt
+Minute  6: Wert 55 -> ALARM (zweimal hintereinander über 30)
+Minute  8: Wert  3 -> Alarm beendet
+Zwei Minuten in Folge verhindern Alarme bei einzelnen Spitzen; die Schwelle 30 und das Fenster sind Beispielwerte und gehören aus dem echten Normalverkehr abgeleitet.
+
+## 10. Logging-Fehlersuche: nichts im Protokoll? Prüfreihenfolge
+$ IN fwf nft list chain inet protokoll weiter | grep -E 'log group|counter' | sed -E 's/packets [0-9]+ bytes [0-9]+/packets N bytes N/' | sed -E 's/^\s+//'
+log prefix "DENY " group 5 counter packets N bytes N drop
+Wenn Meldungen fehlen: 1) steht die Log-Regel vor einer endgültigen Regel (accept/drop)? 2) zählt der Zähler? 3) lauscht der Empfänger auf der richtigen Gruppe? 4) ist die Uhrzeit synchron (Korrelation!)? 5) ist der Speicherplatz voll? Reihenfolge der Regeln entscheidet, ob eine Log-Regel überhaupt erreicht wird.

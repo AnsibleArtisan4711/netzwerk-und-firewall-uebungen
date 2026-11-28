@@ -1,0 +1,77 @@
+
+## 1. Änderungsantrag als Datei: Pflichtfelder, Vier-Augen-Prinzip und Ablaufdatum werden maschinell geprüft
+$ python3 antrag_pruefen.py antrag-ok.yml; echo Rückgabewert $?
+CHG-0042 formal in Ordnung
+Rückgabewert 0
+$ python3 antrag_pruefen.py antrag-fehler.yml; echo Rückgabewert $?
+CHG-0042 ABGELEHNT
+  - Pflichtfeld fehlt: befristet_bis
+  - Pflichtfeld fehlt: rueckfall
+  - Vier-Augen-Prinzip verletzt: Antragsteller und Genehmiger sind dieselbe Person
+Rückgabewert 1
+Die Prüfung ist rein formal (Pflichtfelder, zwei Personen). Ob die Regel fachlich nötig und vertretbar ist, entscheiden Menschen. Befristete Freigaben (befristet_bis) machen die spätere Rezertifizierung einfacher.
+
+## 2. Regelwerk mit Beschreibung, Zähler und Ablaufdatum aufbauen und prüfen (Review)
+$ python3 review.py
+R020 user-http bis=2026-03-31      Befristung abgelaufen (2026-03-31)
+R030 admin-ssh bis=2027-06-30      nie getroffen
+R040 test-alles bis=2025-12-31     Befristung abgelaufen (2025-12-31); erlaubt alle Dienste (kein Port angegeben)
+(ohne Beschreibung)                keine Beschreibung; nie getroffen
+R999 standardverbot                nie getroffen
+Regeln mit Befund: 5
+Das Review nutzt den Zählerstand und die Beschreibung: R020 ist abgelaufen, R040 abgelaufen und viel zu breit, R030 nie getroffen (Admin kam von einer anderen Adresse), die Regel für Port 8080 hat keine Beschreibung. Das Datum der Prüfung ist im Skript fest (28.11.2026), damit das Ergebnis reproduzierbar bleibt.
+
+## 3. Rezertifizierung: die Fachverantwortlichen bestätigen oder streichen jede Regel (Bericht als Tabelle)
+$ column -s';' -t rezert.csv | cut -c1-150
+Regel                           Befund                              Entscheidung (Fachbereich)                   Datum  Unterschrift  
+R020 user-http bis=2026-03-31   Befristung abgelaufen (2026-03-31)                                                                    
+R030 admin-ssh bis=2027-06-30   nie getroffen                                                                                         
+R040 test-alles bis=2025-12-31  Befristung abgelaufen (2025-12-31)   erlaubt alle Dienste (kein Port angegeben)                       
+(ohne Beschreibung)             keine Beschreibung                   nie getroffen                                                    
+R999 standardverbot             nie getroffen                                                                                         
+Die Spalten Entscheidung, Datum und Unterschrift füllen die Verantwortlichen. Ohne Rückmeldung gilt eine Regel nach Frist als zu streichen (Vorgabe im Prozess festlegen).
+
+## 4. Bereinigung mit Gegenprobe: abgelaufene und unbegründete Regeln entfernen, die Prüfmatrix bleibt grün
+$ diff <(sed -E 's/counter packets [0-9]+ bytes [0-9]+/counter/; s/# handle [0-9]+//' vorher.txt) <(sed -E 's/counter packets [0-9]+ bytes [0-9]+/counter/; s/# handle [0-9]+//' nachher.txt) | grep '^[<>]' | sed -E 's/^([<>]) +/\1 /'
+< 		iifname "f_c" oifname "f_d" tcp dport 80 counter accept comment "R020 user-http bis=2026-03-31" 
+< 		iifname "f_c" oifname "f_d" counter accept comment "R040 test-alles bis=2025-12-31" 
+< 		iifname "f_c" oifname "f_d" tcp dport 8080 counter accept 
+ok   user -> web 443                          soll offen ist offen
+ok   user -> http 80 (R020 gestrichen)        soll zu    ist zu
+ok   user -> 8080 (gestrichen)                soll zu    ist zu
+ok   aussen -> web 443                        soll offen ist offen
+Bilanz: 4 wie erwartet, 0 Abweichungen
+Vor und nach der Änderung wird derselbe Test gefahren. Hier sind die Abweichungen erwartet nur dort, wo bewusst gesperrt wurde. In der Praxis zuerst die Regel auf 'zählen und protokollieren' stellen, beobachten, dann löschen.
+
+## 5. Compliance: Anforderungen ihren Nachweisen zuordnen und die Lücken sichtbar machen (Beispielkatalog, keine echte Norm)
+ANF-01  Standardverbot am Perimeter                      Nachweis liegt vor
+ANF-02  Regeln mit Verantwortlichem und Beschreibung     Nachweis liegt vor
+ANF-03  Protokolle werden 90 Tage aufbewahrt             LÜCKE: nachweis/aufbewahrung.txt fehlt
+ANF-04  Administrativer Zugriff nur über Jump Host       LÜCKE: nachweis/jump.txt fehlt
+Der Katalog ist erfunden (keine ISO-27001-, BSI- oder PCI-Zuordnung geprüft). Er zeigt das Vorgehen: Jede Anforderung hat einen auffindbaren Nachweis, Lücken sind sichtbar, bevor ein Prüfer sie findet.
+
+## 6. Nachweispaket mit Prüfsummen: Manipulation fällt auf
+$ cd nachweis && sha256sum -c SHA256SUMS | sed -E 's/^/  /'
+  regelwerk.txt: OK
+  rezertifizierung.csv: OK
+  ruleset.nft: OK
+  werkzeuge.txt: OK
+$ cd nachweis && sha256sum -c SHA256SUMS 2>&1 | grep -E 'FAILED|WARNING' | sed -E 's/^/  /'
+  ruleset.nft: FAILED
+  sha256sum: WARNING: 1 computed checksum did NOT match
+Die Prüfsummenliste belegt, dass die Nachweise seit dem Sammeln nicht verändert wurden. Eine Prüfsumme schützt nur, wenn die Liste selbst getrennt aufbewahrt oder signiert wird.
+
+## 7. Härtung: die Firewall gegen eine Baseline prüfen (Beispiel-Baseline, keine Herstellervorgabe)
+ok   net.ipv4.conf.all.accept_redirects       soll 0 ist 0
+ABW  net.ipv4.conf.all.send_redirects         soll 0 ist 1
+ok   net.ipv4.conf.all.accept_source_route    soll 0 ist 0
+ABW  net.ipv4.conf.all.rp_filter              soll 1 ist 0
+ok   net.ipv4.ip_forward                      soll 1 ist 1
+ok   net.ipv4.tcp_syncookies                  soll 1 ist 1
+Abweichungen: 2
+Die Baseline ist ein Beispiel; die Weiterleitung (ip_forward = 1) ist hier gewollt, weil das Gerät routet. Die zwei Abweichungen wurden für die Übung eingestellt (send_redirects = 1, rp_filter = 0). Ein Härtungsstandard (z. B. CIS oder Herstellerleitfaden) ist hier nicht geprüft.
+
+## 8. Governance-Fehlersuche: Was hat sich zwischen zwei Ständen geändert?
+$ diff <(sed -E 's/counter packets [0-9]+ bytes [0-9]+/counter/' nachher.txt | sed -E 's/ # handle [0-9]+//; s/^\s+//') <(sed -E 's/counter packets [0-9]+ bytes [0-9]+/counter/; s/^\s+//' jetzt.txt) | grep '^[<>]'
+> ip saddr 10.22.1.50 tcp dport 3389 counter accept comment "R070 rdp-test"
+Ein Vergleich der gesicherten Stände zeigt die Änderung (neue Regel R070). Entscheidend ist, dass es zu jeder Änderung einen Antrag gibt: Abweichungen ohne Antrag sind ein Befund (Modul 13, Schritt 1). Die Konfigurationssicherung vor und nach jeder Änderung macht den Vergleich möglich.

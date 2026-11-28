@@ -1,0 +1,116 @@
+
+## 1. Firewall as Code: die Richtlinie steht als YAML-Datei, der Generator erzeugt daraus die nft-Regeln
+$ sed -n '5,9p' code.nft
+    iifname "f_c" oifname "f_d" tcp dport { 80, 443 } counter accept comment "R010 user-zu-dmz-web CHG-0101"
+    iifname "f_o" oifname "f_d" tcp dport { 80, 443 } counter accept comment "R020 aussen-zu-dmz-https CHG-0102"
+    iifname "f_c" oifname "f_o" counter accept comment "R030 user-nach-aussen CHG-0103"
+    counter drop comment "R999 standardverbot"
+  }
+$ IN fwf nft -c -f code.nft && echo 'Syntaxprüfung: ok (nichts angewendet)'
+Syntaxprüfung: ok (nichts angewendet)
+$ IN fwf nft -c -f kaputt.nft 2>&1 | head -2; echo Rückgabewert ${PIPESTATUS[0]}
+kaputt.nft:5:56-62: Error: syntax error, unexpected counter, expecting comma or '}'
+    iifname "f_c" oifname "f_d" tcp dport {{ 80, 443 } counter accept comment "R010 user-zu-dmz-web CHG-0101"
+Rückgabewert 1
+Die Prüfung mit nft -c (check) wendet nichts an und fängt Syntaxfehler vor dem Einspielen ab. Die YAML-Datei gehört in die Versionsverwaltung: jede Änderung hat Autor, Zeitpunkt, Begründung (Ticket im Kommentar der Regel).
+
+## 2. Tests als Code: erwartete Verbindungen stehen in einer Datei, nach dem Einspielen läuft die Prüfmatrix
+ok   user -> dmz https (R010)                 soll offen ist offen
+ok   user -> dmz ssh (nicht freigegeben)       soll zu    ist zu
+ok   aussen -> dmz https (R020)               soll offen ist offen
+ok   aussen -> dmz ssh                        soll zu    ist zu
+Bilanz: 4 wie erwartet, 0 Abweichungen
+Richtlinie, Konfiguration und Test stammen aus derselben Quelle bzw. liegen nebeneinander. Eine Pipeline würde bei Abweichungen das Einspielen stoppen (hier von Hand ausgeführt).
+
+## 3. Schnittstelle: nftables kennt ein JSON-Format; ein Programm kann Regeln lesen und idempotent ergänzen
+$ python3 api.py
+ergänzt: R040 admin-ssh CHG-0104
+unverändert: R040 admin-ssh CHG-0104
+Regeln in der Kette code/weiter: 6
+ok   user -> dmz ssh nach der Ergänzung       soll offen ist offen
+Bilanz: 1 wie erwartet, 0 Abweichungen
+Der zweite Aufruf ändert nichts (idempotent): das Programm prüft, ob die Regel schon vorhanden ist. So lässt sich eine Schnittstelle sicher mehrfach aufrufen; Herstellerschnittstellen (REST) verhalten sich unterschiedlich und sind hier nicht gezeigt.
+
+## 4. Ansible (lokal, ansible-core): die Datei wird aus der Vorlage erzeugt, geprüft und nur bei Änderung eingespielt; Terraform ist nicht installiert
+--- erster Lauf:
+$ cd ans && ansible-playbook pb.yml 2>&1 | grep -E '^localhost' | sed -E 's/ +/ /g'
+localhost : ok=4 changed=2 unreachable=0 failed=0 skipped=0 rescued=0 ignored=0 
+--- zweiter Lauf (keine Änderung):
+$ cd ans && ansible-playbook pb.yml 2>&1 | grep -E '^localhost' | sed -E 's/ +/ /g'
+localhost : ok=3 changed=0 unreachable=0 failed=0 skipped=1 rescued=0 ignored=0 
+--- nach einer Änderung in der Richtlinie (neue Regel R040):
+$ cd ans && ansible-playbook pb.yml 2>&1 | grep -E '^localhost' | sed -E 's/ +/ /g'
+localhost : ok=4 changed=2 unreachable=0 failed=0 skipped=0 rescued=0 ignored=0 
+ok   user -> dmz ssh (R040 aus der Richtlinie)       soll offen ist offen
+Bilanz: 1 wie erwartet, 0 Abweichungen
+Erster Lauf: changed=2 (Datei bereitgestellt, Regeln eingespielt). Zweiter Lauf: changed=0 (kein Eingriff, der Einspiel-Schritt wird übersprungen). Nach der Richtlinienänderung wieder changed=2. Der Ansatz gilt für Playbooks wie für Terraform: die Beschreibung ist Soll, das Werkzeug gleicht an. Terraform ist hier nicht installiert und nicht ausgeführt; Herstellermodule (z. B. für Firewalls) sind nicht gezeigt.
+
+## 5. Regelwerksmigration: eine alte Regelliste (herstellerneutrales Textformat, erfunden) in die neue Richtlinie überführen
+$ python3 migriere.py
+1  permit tcp any host 10.22.2.10 eq 443      -> Regel von quelle nach ziel Dienst tcp/443
+2  permit tcp 10.22.1.0/24 host 10.22.2.10 eq 22 -> Regel von quelle nach ziel Dienst tcp/22
+3  permit ip any any                          FUND: erlaubt alles, nicht übernehmen, mit dem Fachbereich klären
+4  deny tcp any any eq 23                     ÜBERFLÜSSIG: das Standardverbot deckt es ab
+5  permit udp 10.22.1.0/24 any eq 53          -> Regel von quelle nach ziel Dienst udp/53
+6  permit tcp any any range 8000 8100         MANUELL: Portbereich, Zweck unbekannt
+Die Übersetzung ist ein Vorschlag: breite Altregeln, Verweigerungen und Portbereiche werden nicht blind übernommen, sondern an Menschen übergeben. Nach der Übernahme laufen die Tests aus Schritt 2 auf der neuen Firewall (parallel betreiben, Zähler beobachten, dann umschalten).
+
+## 6. Kostenmodell: Anschaffung, Betrieb, Lizenzen über fünf Jahre (erfundene Zahlen)
+Fünf Jahre alt: 255000   neu: 240000   Unterschied: 15000
+Amortisation: Anschaffung 60000 / jährliche Ersparnis 15000 = 4.0 Jahre
+Alle Zahlen sind erfunden; Zinsen, Ausfallkosten und Migrationsaufwand fehlen. Ein echtes Modell braucht Angebote und die Zahlen des Betriebs.
+
+## 7. Sichern und Wiederherstellen der Konfiguration: Sicherung, Prüfsumme, Wiederherstellung, Vergleich
+$ IN fwf nft list ruleset | wc -l | sed 's/^/Zeilen im Regelwerk nach dem Löschen: /'
+Zeilen im Regelwerk nach dem Löschen: 0
+$ sha256sum -c sicherung-1.sha256
+sicherung-1.nft: OK
+$ diff <(sed -E 's/counter packets [0-9]+ bytes [0-9]+/counter/' sicherung-1.nft) <(sed -E 's/counter packets [0-9]+ bytes [0-9]+/counter/' nach-restore.nft) && echo 'Regelwerk nach der Wiederherstellung gleich der Sicherung (Zähler ausgenommen)'
+Regelwerk nach der Wiederherstellung gleich der Sicherung (Zähler ausgenommen)
+ok   user -> dmz https nach der Wiederherstellung       soll offen ist offen
+Bilanz: 1 wie erwartet, 0 Abweichungen
+Eine Sicherung ist erst eine, wenn die Wiederherstellung geübt wurde. Die Datei enthält das gesamte Regelwerk (Schutzbedarf!): verschlüsselt und getrennt aufbewahren, Version und Datum im Namen, Prüfsumme dazu.
+
+## 8. Wiederanlauf (BCDR): Alter der Sicherung gegen die Vorgabe (RPO) und Zeit der Wiederherstellung (RTO)
+Alter der Sicherung: 0.000 Stunden (Vorgabe RPO: höchstens 24 Stunden) -> ok
+Einspielen des Regelwerks: 0.02 s (Vorgabe RTO für die Software-Seite: 15 Minuten) -> ok
+Das Einspielen ist nur ein Teil der Wiederherstellung: Hardwareersatz, Lizenzen, Zugang und Verkabelung fehlen hier. Die Vorgaben (24 Stunden, 15 Minuten) sind Beispiele.
+
+## 9. 30-60-90-Tage-Plan aus einer Maßnahmenliste (Priorität, Aufwand, Kapazität)
+Nicht eingeplant (Kapazität): Richtlinie als Code einführen
+Tage 1-30   (18 von 20 Personentagen): Sicherung automatisieren und Wiederherstellung üben; Regelwerk bereinigen und beschreiben; HA-Test durchführen
+Tage 31-60  (13 von 20 Personentagen): Protokolle zentral sammeln; Rezertifizierung einführen
+Tage 61-90  ( 8 von 20 Personentagen): DMZ-Zugriffe auf Jump Host umstellen
+Die Reihenfolge ergibt sich aus Nutzen geteilt durch Aufwand; die Zahlen (Nutzen 1 bis 5, Tage) sind erfunden. Ein Plan braucht Abstimmung mit dem Betrieb und Raum für Störungen.
+
+## 10. Dokumentation aus der Quelle: Regelmatrix, Servicematrix und Datenflussdiagramm entstehen aus policy.yml
+$ python3 doku.py
+Regelmatrix (Zeile = Quelle, Spalte = Ziel):
+        user          dmz           aussen        
+user    -             web           any           
+dmz     -             -             -             
+aussen  -             web           -             
+
+Servicematrix (DMZ):
+  user-zu-dmz-web        web      von user    Besitzer webteam  Ticket CHG-0101
+  aussen-zu-dmz-https    web      von aussen  Besitzer webteam  Ticket CHG-0102
+$ dot -Tsvg fluss.dot -o fluss.svg && grep -c '<g id="node' fluss.svg | sed 's/^/Knoten im Datenflussdiagramm (SVG): /'
+Knoten im Datenflussdiagramm (SVG): 3
+$ cat fluss.dot
+digraph fluss {
+  rankdir=LR;
+  "user" -> "dmz" [label="web"];
+  "aussen" -> "dmz" [label="web"];
+  "user" -> "aussen" [label="any"];
+}
+Dokumentation, die aus der Quelle erzeugt wird, kann nicht veralten wie ein von Hand gepflegtes Diagramm. Das Diagramm zeigt nur die Zonen und Dienste; Hosts und Ports stehen in der Matrix.
+
+## 11. IPAM und CMDB-Bezug: Adressräume der Zonen prüfen (Überschneidung, Zuordnung der Besitzer)
+ÜBERSCHNEIDUNG: dmz (10.22.2.0/24) und test (10.22.2.128/25)
+Ohne Besitzer: test (10.22.2.128/25)
+Ein IPAM (Adressverwaltung) und eine CMDB (Bestandsdatenbank) liefern diese Daten im Betrieb; hier steht eine Textdatei. Produkte und Schnittstellen wurden nicht ausgeführt.
+
+## 12. Betriebsstandards als Prüfung: Regeln brauchen Namen nach Muster, Besitzer und Ticket (Linter)
+R030 user-nach-aussen     Dienst any: Begründung nötig
+Regeln mit Befund: 1 von 3
+Der Linter läuft vor dem Einspielen mit; Muster und Pflichtfelder sind Beispiele und müssen mit dem Betrieb abgestimmt werden. Diese Regeln sind der Kern eines Betriebsstandards: auffindbar, prüfbar, durchsetzbar.

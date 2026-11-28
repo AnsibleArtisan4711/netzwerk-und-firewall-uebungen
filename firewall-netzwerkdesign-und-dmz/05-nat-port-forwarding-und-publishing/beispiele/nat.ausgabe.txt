@@ -1,0 +1,67 @@
+
+## 1. Ohne NAT: die Antwort aus dem Internet findet den Weg in das private Netz nicht
+$ IN fwc python3 tcp.py 203.0.113.10 80
+gefiltert (keine Antwort: Drop)
+Das SYN kommt an; der Server kennt 10.22.1.10 nicht und antwortet an sein Standardgateway (hier: nirgends hin).
+
+## 2. Source NAT (Masquerade): der Server sieht nur die Adresse der Firewall
+$ IN fwc python3 tcp.py 203.0.113.10 80
+offen: Verbindung von 203.0.113.1
+$ IN fwf conntrack -L 2>/dev/null | grep 'dport=80 ' | sed -E 's/ (id|mark|use)=[0-9]+//g; s/=[0-9]{5}/=N/g; s/^tcp +[0-9]+ [0-9]+ //'
+TIME_WAIT src=10.22.1.10 dst=203.0.113.10 sport=N dport=80 src=203.0.113.10 dst=203.0.113.1 sport=80 dport=N [ASSURED]
+SYN_SENT src=10.22.1.10 dst=203.0.113.10 sport=N dport=80 [UNREPLIED] src=203.0.113.10 dst=10.22.1.10 sport=80 dport=N
+Zeile lesen: Hinrichtung src=10.22.1.10 dst=203.0.113.10; Rückrichtung dst=203.0.113.1 (die übersetzte Adresse). Die Tabelle merkt sich beides, so kann sie die Antwort zurückübersetzen.
+
+## 3. PAT: mehrere Clients teilen sich eine Außenadresse, die Quellports unterscheiden sie
+$ IN fwf conntrack -L 2>/dev/null | grep 'dport=81 ' | grep ESTABLISHED | sed -E 's/^tcp +[0-9]+ [0-9]+ //; s/ (id|mark|use)=[0-9]+//g; s/src=203.0.113.10 //'
+ESTABLISHED src=10.22.1.10 dst=203.0.113.10 sport=38914 dport=81 dst=203.0.113.1 sport=81 dport=38914 [ASSURED]
+ESTABLISHED src=10.22.3.10 dst=203.0.113.10 sport=53856 dport=81 dst=203.0.113.1 sport=81 dport=53856 [ASSURED]
+Beide Clients erscheinen draußen mit 203.0.113.1; wer wer ist, entscheiden die Quellports in der Zustandstabelle. Bei Port-Erschöpfung (viele Verbindungen zu einem Ziel) gehen neue Verbindungen verloren.
+
+## 4. Destination NAT (Port Forwarding): 203.0.113.1:8443 wird zu 10.22.2.10:443
+$ IN fwo python3 tcp.py 203.0.113.1 8443
+offen: Verbindung von 203.0.113.10
+$ IN fwo python3 tcp.py 203.0.113.1 443
+zu (RST: Port geschlossen oder Reject)
+Die Weiterleitung braucht zwei Dinge: die NAT-Regel und eine Filterregel für das übersetzte Ziel (Filter sieht die Adresse nach DNAT: 10.22.2.10:443). Fehlt die Filterregel, hängt die Verbindung; der Port 443 an der Außenadresse ist nicht weitergeleitet.
+
+## 5. 1-zu-1-NAT: eine eigene öffentliche Adresse für den DMZ-Server, in beide Richtungen
+$ IN fwo python3 tcp.py 203.0.113.50 443
+offen: Verbindung von 203.0.113.10
+$ IN fwd python3 tcp.py 203.0.113.10 80
+offen: Verbindung von 203.0.113.50
+$ IN fwf conntrack -L 2>/dev/null | grep -E '10.22.2.10 .*dport=80 ' | grep -o 'src=10.22.2.10 dst=203.0.113.10\|dst=203.0.113.50' | sort -u
+dst=203.0.113.50
+src=10.22.2.10 dst=203.0.113.10
+Von außen ist der Server unter 203.0.113.50 erreichbar; geht er selbst nach außen, erscheint er ebenfalls mit 203.0.113.50 (nicht mit der Adresse der Firewall).
+
+## 6. Hairpin NAT: ein Client im selben Netz wie der Server nutzt die öffentliche Adresse
+--- ohne Hairpin-Regel: der Server antwortet direkt an den Client (Quelle stimmt nicht mit der Anfrage überein):
+$ IN fwk python3 tcp.py 203.0.113.1 8443
+gefiltert (keine Antwort: Drop)
+--- mit Masquerade für diese Richtung: die Antwort läuft über die Firewall zurück
+$ IN fwk python3 tcp.py 203.0.113.1 8443
+offen: Verbindung von 10.22.6.1
+Der Server sieht jetzt die Firewall (10.22.6.1) als Quelle, nicht den echten Client. Ohne die Übersetzung der Quelladresse kennt der Client die Antwort nicht (sie kommt von 10.22.6.20 statt von 203.0.113.1). Split DNS (Modul 9) vermeidet das Problem, indem intern der interne Name auf die interne Adresse zeigt.
+
+## 7. Asymmetrisches Routing: die Antwort nimmt einen anderen Weg als die Anfrage
+Der Rückweg des Servers führt jetzt über den zweiten Router (fwg), der Hinweg über die Firewall:
+$ IN fwd ip route get 10.22.1.10 | head -1 | cut -c1-60
+10.22.1.10 via 10.22.5.1 dev g_d src 10.22.5.10 uid 0 
+$ IN fwc python3 tcp.py 10.22.2.10 443
+offen: (ohne Banner)
+$ IN fwf conntrack -L 2>/dev/null | grep -E 'dport=443 ' | grep -oE 'SYN_SENT|SYN_RECV|ESTABLISHED' | sort -u | sed 's/^/Zustand an der Firewall: /'
+Zustand an der Firewall: SYN_SENT
+Die Firewall sieht nur das SYN und danach das ACK des Clients, nie das SYN-ACK: der Eintrag bleibt im Zustand SYN_SENT, das ACK passt dazu nicht und fällt in die Regel für ungültige Pakete (ct state invalid). Der Client meldet 'gefiltert', obwohl keine Regel falsch ist: die Ursache steckt im Routing.
+$ IN fwc python3 tcp.py 10.22.2.10 443
+offen: Verbindung von 10.22.1.10
+Mit der Rückroute über dieselbe Firewall (symmetrisch) klappt dieselbe Verbindung. Zustandsorientierte Firewalls brauchen beide Richtungen; sonst Pfade angleichen oder Zustandsprüfung nur für diese Strecke abschalten (nicht empfohlen).
+
+## 8. Routen und Default Route im Sicherheitsdesign (Übersicht)
+$ IN fwf ip route | sed -E 's/ proto kernel scope link//' | sort | head -8
+10.22.1.0/24 dev f_c src 10.22.1.1 
+10.22.2.0/24 dev f_d src 10.22.2.1 
+10.22.3.0/24 dev f_c2 src 10.22.3.1 
+10.22.6.0/24 dev f_s src 10.22.6.1 
+203.0.113.0/24 dev f_o src 203.0.113.1 
+Die Firewall hat nur direkt verbundene Netze; in größeren Netzen gehört genau eine Default Route nach außen und je Zone eine statische Route nach innen dazu. Jede unnötige Route erweitert, was eine Regel erlauben könnte.

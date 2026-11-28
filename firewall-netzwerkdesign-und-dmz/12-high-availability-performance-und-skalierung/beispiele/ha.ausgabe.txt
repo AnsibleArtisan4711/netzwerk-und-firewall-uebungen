@@ -1,0 +1,71 @@
+
+## 1. Active/Passive: beide Firewalls teilen sich zwei virtuelle Adressen, die Synchronisationsgruppe hält sie zusammen
+$ vip
+Firewall 1: LAN-Adresse 1 SRV-Adresse 1 (1 = hält die virtuelle Adresse)
+Firewall 2: LAN-Adresse 0 SRV-Adresse 0 (1 = hält die virtuelle Adresse)
+$ IN fwc python3 tcp.py 10.22.2.10 9000
+offen: Verbindung von 10.22.1.10
+Die Clients kennen nur 10.22.1.1 (Standardgateway), der Server nur 10.22.2.1. Firewall 1 (Priorität 150) ist Master. Die Gruppe sorgt dafür, dass beide Adressen immer zusammen wechseln: sonst käme die Anfrage über die eine Firewall und die Antwort über die andere (Modul 5, Schritt 7).
+
+## 2. Ausfall im laufenden Betrieb: eine bestehende Verbindung sendet jede 0,2 s einen Wert; der Master fällt aus
+$ vip
+Firewall 1: LAN-Adresse 0 SRV-Adresse 0 (1 = hält die virtuelle Adresse)
+Firewall 2: LAN-Adresse 1 SRV-Adresse 1 (1 = hält die virtuelle Adresse)
+Empfangene Werte bis jetzt: 60, größte Lücke zwischen zwei Werten: 7.0 s
+Alle gesendeten Werte kommen an (TCP wiederholt verlorene Segmente); die Verbindung blieb offen. Mit den Standardeinstellungen von conntrack (nf_conntrack_tcp_loose = 1) nimmt die zweite Firewall eine laufende Verbindung 'mitten im Strom' an: sie sieht Daten ohne vorheriges SYN und führt sie als bestehend. Die Lücke setzt sich aus der Umschaltzeit (drei Advertisements plus Skew) und den wachsenden Wiederholungsabständen von TCP zusammen und ist deshalb länger als die reine Umschaltzeit.
+
+## 3. Verbindungszustand verloren: strenge Prüfung (nf_conntrack_tcp_loose = 0) ohne Abgleich der Sitzungstabelle
+--- Firewall 1 ist nach dem Wiederanlauf wieder Master (höhere Priorität); neue Verbindung, jetzt mit strenger Prüfung:
+$ vip
+Firewall 1: LAN-Adresse 1 SRV-Adresse 1 (1 = hält die virtuelle Adresse)
+Firewall 2: LAN-Adresse 0 SRV-Adresse 0 (1 = hält die virtuelle Adresse)
+Werte vor dem Ausfall: 15; 10 s nach dem Ausfall: 15
+Nach der Rückkehr der ersten Firewall: 15 Werte (die Verbindung läuft über die Firewall weiter, die ihren Zustand noch kennt)
+Während die zweite Firewall den Zustand der Verbindung nicht kennt, werden die Daten als ungültig verworfen: kein Zuwachs bei den empfangenen Werten. Ohne synchronisierte Sitzungstabelle reißen bestehende Verbindungen ab oder hängen, bis sie neu aufgebaut werden. Der saubere Weg ist ein Abgleich der Zustände (z. B. mit conntrackd): er ist in diesem Labor nicht installiert und wurde nicht ausgeführt.
+
+## 4. Split Brain: die Firewalls hören einander nicht mehr (VRRP-Verkehr gesperrt), beide halten die virtuelle Adresse
+$ vip
+Firewall 1: LAN-Adresse 1 SRV-Adresse 1 (1 = hält die virtuelle Adresse)
+Firewall 2: LAN-Adresse 1 SRV-Adresse 1 (1 = hält die virtuelle Adresse)
+$ vip
+Firewall 1: LAN-Adresse 1 SRV-Adresse 1 (1 = hält die virtuelle Adresse)
+Firewall 2: LAN-Adresse 0 SRV-Adresse 0 (1 = hält die virtuelle Adresse)
+Beide Knoten übernehmen, wenn sie einander nicht mehr hören: zwei Geräte mit derselben Adresse, der Verkehr verteilt sich zufällig. Gegenmittel: mehrere unabhängige Verbindungen zwischen den Knoten (Heartbeat), Überwachung der Schnittstellen, ein Dritter als Schiedsrichter. Nach dem Wiederherstellen der Verbindung bleibt nur ein Master.
+
+## 5. Active/Active mit Lastverteilung beim Client: asymmetrische Pfade brechen zustandsorientierte Regeln
+20 neue Verbindungen: 8 gelungen, 12 gescheitert
+Der Client verteilt Verbindungen per Hash auf beide Firewalls; der Server antwortet aber über die virtuelle Adresse (nur der Master). Verbindungen, die über die andere Firewall hinein gingen, sehen dort keine Antwort, also werden sie dort verworfen. Active/Active braucht deshalb symmetrische Pfade oder einen Abgleich der Sitzungstabellen.
+
+## 6. Durchsatz und Regelanzahl: gleiche Übertragung mit wenigen und mit vielen Regeln (Messung im Container, kein Maßstab für echte Geräte)
+[Diagnose] Firewall 1: LAN-Adresse 1 SRV-Adresse 1 (1 = hält die virtuelle Adresse) Firewall 2: LAN-Adresse 0 SRV-Adresse 0 (1 = hält die virtuelle Adresse) 
+offen: Verbindung von 10.22.1.10
+ohne zusätzliche Regeln: gemessen im erwarteten Bereich (Größenordnung hundert bis tausend Mbit/s, abhängig vom Rechner): ja
+mit 800 zusätzlichen Regeln vor den erlaubten Paketen (Zustandsregel zuerst, daher wirkt sie nur auf neue Verbindungen): 11818 Mbit/s (ohne: 12913 Mbit/s)
+Die Zahlen unterscheiden sich von Lauf zu Lauf stark und sagen nichts über echte Firewalls. Die Aussage ist qualitativ: Regeln, die für den Dauerverkehr nicht durchlaufen werden (ct state established zuerst), kosten wenig; jedes Paket durch lange Regelketten kostet Rechenzeit. Echte Planung mit Herstellerangaben und eigenen Messungen.
+
+## 7. Sitzungsgrenze: begrenzte Verbindungen pro Quelle (ct count) schützen vor Erschöpfung der Sitzungstabelle
+$ IN fwc python3 viele.py
+Verbindungen offen gehalten: 20, abgewiesen: 20
+Die ersten 20 Verbindungen von einer Quelle werden angenommen, weitere verworfen (Regel mit ct count). Ohne solche Grenzen kann eine Quelle (Fehler oder Angriff) die Sitzungstabelle füllen und alle anderen verdrängen. Die Grenze ist ein Beispielwert.
+
+## 8. Kapazitätsplanung: Sitzungen, Speicher und Reserve (Rechenbeispiel, Annahmen sind erfunden)
+Gleichzeitige Sitzungen: 2500 Nutzer x 40 = 100000
+Speicher der Sitzungstabelle: 100000 x 320 Byte = 32 MB (angenommene Eintragsgröße)
+Mit 40 % Reserve zu planen: 140000 Sitzungen
+Durchsatz: 800 Mbit/s Spitze; bei Active/Passive zählt nur ein Gerät, bei Ausfall muss ein Gerät die volle Last tragen
+Die Eintragsgröße und die Nutzungszahlen sind Annahmen; die Herstellerangaben (maximale Sitzungen, Durchsatz mit aktivierten Funktionen) sind maßgeblich und hier nicht geprüft.
+
+## 9. Redundante Internetanbindung: zwei Zugänge, die Route des ausgefallenen Zugangs verschwindet
+$ IN fwu ip route get 8.8.8.8 | head -1 | cut -c1-80
+8.8.8.8 via 192.0.2.1 dev u1 src 192.0.2.2 uid 0 
+$ IN fwu ip route get 8.8.8.8 | head -1 | cut -c1-80
+8.8.8.8 via 198.51.100.1 dev u2 src 198.51.100.2 uid 0 
+Beim Ausfall des ersten Zugangs (Schnittstelle ohne Verbindung) verschwindet die Route mit der besseren Metrik und die zweite übernimmt. Das erkennt nur den Ausfall der Verbindung bis zum Nachbarn, nicht eine Störung beim Anbieter dahinter: dafür braucht man eine Erreichbarkeitsprüfung (Ping an ein externes Ziel, BFD oder Routingprotokoll). Bei NAT muss die Quelladresse zum Zugang passen.
+
+## 10. Failover-Test und HA-Fehlersuche: Prüfliste
+Vor dem Test: Änderungsfenster, Rückfallplan. Testfälle: Ausfall des Masters (Strom, Schnittstelle, Prozess), Ausfall eines Links, Wiederkehr (Preemption), Ausfall des Heartbeats. Messen: Umschaltzeit, Verbindungsverlust, Konfigurationsstand beider Knoten (gleich?), Protokolle und Zeit (synchron?).
+$ cat ka1.log ka2.log | grep -o 'Entering [A-Z]* STATE' | sort | uniq -c | sed -E 's/^ +//'
+14 Entering BACKUP STATE
+5 Entering FAULT STATE
+12 Entering MASTER STATE
+Die Zählung zeigt, wie oft die Knoten während der Übung Master oder Backup wurden. Jede Zeile ist ein Zustandswechsel; unerwartet viele Wechsel (Flapping) sind ein Zeichen für instabile Verbindungen zwischen den Knoten.

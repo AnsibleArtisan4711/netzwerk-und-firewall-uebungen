@@ -1,0 +1,63 @@
+
+## 1. Single-Firewall-DMZ (drei Schenkel): innen, DMZ, außen an einer Firewall
+Prüfmatrix (soll gegen ist):
+ok   aussen -> DMZ https                      soll offen ist offen
+ok   aussen -> DMZ ssh                        soll zu    ist zu
+ok   aussen -> innen smb                      soll zu    ist zu
+ok   innen -> DMZ https                       soll offen ist offen
+ok   admin (innen) -> DMZ ssh                 soll offen ist offen
+ok   innen -> aussen https                    soll offen ist offen
+ok   DMZ -> innen smb                         soll zu    ist zu
+ok   DMZ -> innen ssh                         soll zu    ist zu
+Bilanz: 8 wie erwartet, 0 Abweichungen
+
+## 2. Der DMZ-Server wird übernommen: Angriff nach innen scheitert, der Versuch bleibt im Zähler sichtbar
+$ IN fwf nft list chain inet dmz weiter | grep 'DMZ-nach-innen' | sed -E 's/packets [0-9]+ bytes [0-9]+/packets N bytes N/'
+		iifname "f_d" oifname "f_c" log prefix "DMZ-nach-innen " counter packets N bytes N drop
+$ IN fwf nft list chain inet dmz weiter | grep -o 'counter packets [0-9]*' | sed -n '1p' | sed 's/^/Zähler der DMZ-nach-innen-Regel: /'
+Zähler der DMZ-nach-innen-Regel: counter packets 2
+Die DMZ ist die Zone, der man am wenigsten vertraut: sie darf nach innen gar nichts initiieren. Treffer in dieser Regel sind ein Alarmsignal (Modul 11).
+
+## 3. Dual-Firewall-DMZ: zwei Firewalls hintereinander, die DMZ liegt dazwischen
+Außen-Firewall (fwa) erlaubt nur https zum DMZ-Server; innere Firewall (fwb) erlaubt nur innen -> DMZ https:
+ok   aussen -> DMZ https (Dual)               soll offen ist offen
+ok   aussen -> innen smb (Dual)               soll zu    ist zu
+ok   innen -> DMZ https (Dual)                soll offen ist offen
+ok   DMZ -> innen smb (Dual)                  soll zu    ist zu
+Bilanz: 4 wie erwartet, 0 Abweichungen
+--- Fehler an der Außen-Firewall: Regel 'accept' für alles. Die innere Firewall hält trotzdem:
+ok   aussen -> innen smb (fwa offen)          soll zu    ist zu
+Bilanz: 1 wie erwartet, 0 Abweichungen
+Zwei Firewalls mit verschiedener Konfiguration (am besten unterschiedlicher Hersteller oder getrennte Pflege) verhindern, dass ein einzelner Fehler den Schutz aufhebt; sie kosten mehr Betrieb und Geräte.
+
+## 4. Reverse Proxy in der DMZ (nginx): der Client spricht nur mit dem Proxy, das Backend bleibt innen
+$ IN fwo curl -s --max-time 3 http://10.22.2.10:8080/
+Backend sieht Verbindung von 10.22.2.10, X-Forwarded-For=203.0.113.10
+$ IN fwo curl -s --max-time 2 http://10.22.1.10:9000/ ; echo "Rückgabewert curl: $? (28 = Zeitüberschreitung)"
+Rückgabewert curl: 28 (28 = Zeitüberschreitung)
+Nur der Proxy (10.22.2.10) darf das Backend auf Port 9000 erreichen; der Client von außen sieht nur den Proxy. Das Backend kennt den echten Client nur über den Header X-Forwarded-For.
+
+## 5. Mail-Gateway: nimmt Post nur für die eigene Domäne an (Modell mit kleinem SMTP-Server in Python, kein echter Mailserver)
+$ IN fwo swaks --server 10.22.2.10:2525 --from a@extern.example --to b@lab.example --quit-after RCPT 2>&1 | grep -A1 -- '-> RCPT' | sed -E 's/^ +//'
+-> RCPT TO:<b@lab.example>
+<-  250 ok
+$ IN fwo swaks --server 10.22.2.10:2525 --from a@extern.example --to opfer@fremd.example --quit-after RCPT 2>&1 | grep -A1 -- '-> RCPT' | sed -E 's/^ +//'
+-> RCPT TO:<opfer@fremd.example>
+<** 554 5.7.1 Relaying denied
+Ein Mail-Gateway in der DMZ nimmt Post für die eigene Domäne an und lehnt fremde Empfänger ab (kein offenes Relay). Spam- und Virenprüfung kämen im echten System dazu; hier nicht ausgeführt.
+
+## 6. Jump Host (Bastion): Verwaltung nur über einen Sprungrechner (vereinfacht: der Jump Host wird an seiner Quelladresse erkannt)
+--- Die Admin-Regel aus Schritt 1 (jeder Nutzer darf SSH) wird entfernt; dann ist der Direktzugriff gesperrt:
+ok   Nutzer direkt -> DMZ ssh                 soll zu    ist zu
+--- Der Jump Host 10.22.1.77 (Quelladresse erzwungen) erreicht den Port:
+$ IN fwc python3 -c "
+import socket
+s=socket.socket(); s.bind(('10.22.1.77',0)); s.settimeout(1); s.connect(('10.22.2.10',22)); print('Jump Host 10.22.1.77 -> DMZ ssh: offen')"
+Jump Host 10.22.1.77 -> DMZ ssh: offen
+Nur die Quelladresse des Jump Hosts darf auf die Verwaltungsports; Nutzer melden sich zuerst am Jump Host an (Protokollierung, MFA, Sitzungsaufzeichnung dort). In der Übung ersetzt eine Quelladresse den Anmeldevorgang.
+
+## 7. DMZ-Fehlersuche: wo bleibt das Paket? Zähler je Regel an der Firewall
+$ IN fwf nft list chain inet dmz weiter | grep -E 'counter packets [1-9]' | sed -E 's/packets [0-9]+ bytes [0-9]+/packets N bytes N/' | sed -E 's/^\s+//'
+iifname "f_d" oifname "f_c" log prefix "DMZ-nach-innen " counter packets N bytes N drop
+counter packets N bytes N drop
+Der Verbindungsversuch auf einen nicht freigegebenen Port (3306) endet in der letzten Regel (counter drop). Vorgehen: Quelle und Ziel bestimmen, Route prüfen, Zähler vor und hinter der Firewall vergleichen, Dienst im Ziel prüfen (ss -ltn).

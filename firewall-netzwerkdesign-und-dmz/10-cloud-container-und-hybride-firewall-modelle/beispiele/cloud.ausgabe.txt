@@ -1,0 +1,56 @@
+
+## 1. Security Group als Regelwerk je Instanz: nur Eingang geregelt, Antworten automatisch erlaubt, alles andere verboten
+$ cat sg-db.nft | sed -n '5,9p'
+    ct state established,related accept
+    ip saddr { 10.22.60.12 } tcp dport 5432 accept comment "sg-app-5432"
+  }
+}
+Die Regeln stehen am Ziel (je Instanz) und nennen die Quelle als Gruppe. Wer neu in 'sg-app' aufgenommen wird, ist ohne Regeländerung berechtigt. Das ist das Muster von Security Groups; Namen, Standardregeln und Grenzen unterscheiden sich je Anbieter (Fachwissen, nicht gegen eine Plattform geprüft).
+ok   extern -> web 443                        soll offen ist offen
+ok   extern -> web 22                         soll zu    ist zu
+ok   extern -> db 5432                        soll zu    ist zu
+ok   web -> app 8080                          soll offen ist offen
+ok   web -> db 5432                           soll zu    ist zu
+ok   app -> db 5432                           soll offen ist offen
+Bilanz: 6 wie erwartet, 0 Abweichungen
+
+## 2. Ausgang ist standardmäßig offen: eine übernommene Instanz kann nach außen verbinden
+ok   db -> extern 9999 (Ausgang offen)        soll offen ist offen
+Bilanz: 1 wie erwartet, 0 Abweichungen
+Security Groups regeln meist nur den Eingang; der Ausgang ist offen, bis man ihn einschränkt (Datenabfluss, Kommandokanal). Ob das bei einem bestimmten Anbieter so ist, ist hier nicht geprüft.
+
+## 3. Ausgang einschränken: die Datenbank darf nur noch Antworten senden
+ok   db -> extern 9999 (Ausgang gesperrt)       soll zu    ist zu
+ok   extern -> db 5432                        soll zu    ist zu
+ok   app -> db 5432 (Antworten gehen weiter)       soll offen ist offen
+Bilanz: 3 wie erwartet, 0 Abweichungen
+
+## 4. Netzwerkrichtlinie nach dem Vorbild von Kubernetes: Auswahl der Pods über Labels, nicht über Adressen (Modell)
+web-1  -> api-1 8080  erlaubt
+web-2  -> api-1 8080  erlaubt
+test-1 -> api-1 8080  verweigert
+web-1  -> db-1  5432  verweigert
+api-1  -> db-1  5432  erlaubt
+test-1 -> web-1 22    erlaubt
+Beachte die letzte Zeile: für web-1 gibt es keine Richtlinie, also ist alles erlaubt. In Kubernetes gilt: ohne passende Richtlinie ist ein Pod nicht isoliert; eine Standard-Verweigerung muss ausdrücklich angelegt werden (Fachwissen; hier nur als Modell, kein Kubernetes ausgeführt).
+
+## 5. Azure-Firewall, NSG und AWS Security Group im Vergleich (Übersicht, Fachwissen, nicht geprüft)
+Ebene               Beispiel (Azure)             Beispiel (AWS)              Merkmal
+Instanz/Subnetz     Network Security Group      Security Group, NACL        Filter nach Adresse/Port, nahe am Ziel
+Zentral/Netz        Azure Firewall              Network Firewall            Regeln für viele Netze, Anwendung/FQDN, Protokolle
+Anwendung           Web Application Firewall    WAF                         HTTP-Ebene, Muster
+Hinweis: Produktnamen, Funktionsumfang und Preise ändern sich; die Tabelle ist Fachwissen und wurde nicht gegen Herstellerseiten geprüft.
+
+## 6. Hybridanbindung: die Pfadprüfung zwischen lokalem Netz und virtuellem Netz (Modell mit erfundenen Netzen)
+10.22.60.0/24  ÜBERSCHNEIDET sich mit dem lokalen Netz 10.22.0.0/16: Routing nicht möglich
+10.23.0.0/16   überschneidungsfrei zu 10.22.0.0/16
+Vor der Kopplung (VPN oder Standleitung) müssen die Adressräume überschneidungsfrei sein; sonst hilft nur NAT oder Neuplanung. Welche Bandbreiten und Kosten die Anbindung hat, ist anbieterabhängig und hier nicht geprüft.
+
+## 7. Cloud-Fehlersuche: welche Schicht lässt das Paket nicht durch? (Reihenfolge der Prüfung)
+1 Route im virtuellen Netz  2 Filter am Subnetz (NSG/NACL)  3 Filter an der Instanz (Security Group)  4 Host-Firewall in der Instanz  5 Dienst lauscht?
+$ IN fwa ss -ltn | grep -E ':443|:22' | awk '{print $1, $4}'
+LISTEN 10.22.60.11:443
+LISTEN 10.22.60.11:22
+ok   extern -> web 443 (Instanzfilter entfernt)       soll offen ist offen
+Bilanz: 1 wie erwartet, 0 Abweichungen
+Wenn der Dienst lauscht (ss) und der Filter der Instanz stimmt, liegt der Fehler weiter außen (Subnetzfilter, Route). Jede Schicht wird einzeln geprüft, nie alle auf einmal verändert.

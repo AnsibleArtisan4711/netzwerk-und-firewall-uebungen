@@ -1,0 +1,61 @@
+
+## 1. Ohne Firewall ist alles offen: die Firewall-Maschine leitet nur weiter
+$ IN fwo python3 tcp.py 10.22.2.10 22
+offen: Verbindung von 203.0.113.10
+$ IN fwo python3 tcp.py 10.22.1.10 80
+offen: Verbindung von 203.0.113.10
+Der Router fwf kennt keine Regeln: jeder erreicht jeden Dienst, auch das interne Netz von außen.
+
+## 2. Zustandslos (stateless): Antworten brauchen eine eigene Regel, die zugleich Fremdes durchlässt
+$ IN fwc python3 tcp.py 10.22.2.10 80
+offen: Verbindung von 10.22.1.10
+--- ACK-Scan von außen (nmap -sA, Quellport 80) gegen den Client:
+$ IN fwo nmap -sA -g 80 -p 5555 -Pn -n 10.22.1.10 | grep -E '^5555|Host is'
+Host is up (0.000064s latency).
+5555/tcp unfiltered freeciv
+Zustandslose Regel: Pakete mit Quellport 80 gelten als Antwort, auch wenn sie nie angefragt wurden (Zustand 'unfiltered': die Regel lässt das Paket durch, der Client antwortet mit RST).
+
+## 3. Zustandsorientiert (stateful): nur Antworten auf erlaubte Verbindungen
+$ IN fwc python3 tcp.py 10.22.2.10 80
+offen: Verbindung von 10.22.1.10
+$ IN fwo nmap -sA -g 80 -p 5555 -Pn -n 10.22.1.10 | grep -E '^5555|Host is'
+Host is up.
+5555/tcp filtered freeciv
+$ IN fwf conntrack -L 2>/dev/null | grep -c 'dport=80 '  | sed 's/^/Einträge in der Zustandstabelle für Port 80: /'
+Einträge in der Zustandstabelle für Port 80: 1
+Jetzt wird derselbe ACK-Scan verworfen (filtered): ein Paket ohne passenden Eintrag in der Zustandstabelle gilt nicht als Antwort.
+
+## 4. Standardverbot sichtbar machen: Zähler der letzten Regel und Drop gegen Reject
+$ IN fwc python3 tcp.py 10.22.2.10 22
+gefiltert (keine Antwort: Drop)
+$ IN fwf nft list chain inet sf weiter | grep -E 'counter packets [1-9]'| sed -E 's/packets [0-9]+ bytes [0-9]+/packets N bytes N/'
+		counter packets N bytes N drop
+$ IN fwc python3 tcp.py 10.22.2.10 22
+zu (RST: Port geschlossen oder Reject)
+Drop: keine Antwort, der Client wartet bis zum Timeout (Fehlersuche dauert). Reject: sofortiges RST, die Ablehnung ist sichtbar; nach außen wird meist Drop verwendet, nach innen oft Reject.
+
+## 5. Defense in Depth: zweite Ebene am Server selbst (Host-Firewall), falls die Zonenfirewall zu viel erlaubt
+$ IN fwo python3 tcp.py 10.22.2.10 22
+offen: Verbindung von 203.0.113.10
+$ IN fwo python3 tcp.py 10.22.2.10 22
+gefiltert (keine Antwort: Drop)
+$ IN fwc python3 tcp.py 10.22.2.10 22
+offen: Verbindung von 10.22.1.10
+$ IN fwo python3 tcp.py 10.22.2.10 80
+offen: Verbindung von 203.0.113.10
+Die Zonenfirewall war absichtlich zu offen (accept für alles); die Host-Firewall fängt SSH von außen trotzdem ab. Eine Ebene allein ist ein Einzelfehler-Risiko.
+
+## 6. Nord-Süd und Ost-West: Verkehrsrichtung aus Zonen ableiten (Modell, Zonenzuordnung ist ein Beispiel)
+10.22.1.10    -> 10.22.2.10    innen   -> dmz     Ost-West (innerhalb einer Zone oder zwischen internen Zonen)
+203.0.113.10  -> 10.22.2.10    aussen  -> dmz     Nord-Süd (über den Perimeter)
+10.22.1.10    -> 203.0.113.10  innen   -> aussen  Nord-Süd (über den Perimeter)
+10.22.2.10    -> 10.22.2.11    dmz     -> dmz     Ost-West (innerhalb einer Zone oder zwischen internen Zonen)
+Die Zuordnung "innen nach DMZ = Ost-West" ist eine Festlegung dieses Beispiels; in anderen Entwürfen gilt jede Zonengrenze als Perimeter.
+
+## 7. Schutzbedarf und Risiko (Rechenbeispiel mit erfundenen Werten, Skala 1 bis 5)
+Dienst                     Schaden Wahrs  Risiko
+Webshop (DMZ)                    4     5      20
+Personaldaten (innen)            5     2      10
+Gäste-WLAN                       2     4       8
+Druckserver                      1     3       3
+Risiko = Schadenshöhe x Eintrittswahrscheinlichkeit; die Bewertungen sind frei erfunden und gehören im echten Projekt mit dem Fachbereich abgestimmt.

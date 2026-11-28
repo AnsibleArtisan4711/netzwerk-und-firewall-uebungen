@@ -1,0 +1,50 @@
+
+## 1. Regelwerk mit Objektgruppen: Quelle, Ziel und Dienst als benannte Mengen, Standardverbot am Ende
+$ IN fwf nft list chain inet regelwerk weiter | sed -E 's/^\s+//' | grep comment | sed -E 's/counter packets [0-9]+ bytes [0-9]+/counter/'
+ct state established,related accept comment "R000 Antworten"
+ct state invalid drop comment "R001 ungueltig"
+ip saddr @net_user ip daddr @srv_dmz tcp dport @svc_web accept comment "R010 user-zu-dmz-web"
+ip saddr 10.22.1.99 ip daddr @srv_dmz tcp dport 22 accept comment "R020 admin-zu-dmz-ssh"
+counter drop comment "R999 Standardverbot"
+$ IN fwc python3 tcp.py 10.22.2.10 443
+offen: Verbindung von 10.22.1.10
+$ IN fwc python3 tcp.py 10.22.2.10 22
+gefiltert (keine Antwort: Drop)
+Eine Regel besteht aus Quelle, Ziel, Dienst und Aktion. Mengen ersetzen lange Einzelregeln: wird ein zweiter Webserver eingetragen, ändert sich nur das Set. Der Name (R010 user-zu-dmz-web) sagt, wer was darf.
+
+## 2. Reihenfolge: eine zu breite Regel oberhalb verdeckt (shadowed) die spezifische Regel darunter
+$ IN fwc python3 tcp.py 10.22.2.10 22
+gefiltert (keine Antwort: Drop)
+$ treffer   (Zähler je Regel)
+R030 alle-user-kein-ssh  Treffer: 1
+R020 admin-ssh           Treffer: 0
+Die Regel R020 hat 0 Treffer: der Admin 10.22.1.99 liegt auch in 10.22.1.0/24 und wird schon von R030 verworfen. Die engere Regel muss oberhalb der breiteren stehen.
+
+## 3. Regelwerk als Datei prüfen: Namen, Any-Regeln, Verdeckung, Reihenfolge (regeln_pruefen.py)
+$ python3 regeln_pruefen.py regeln.yml; echo Rückgabewert $?
+R040: kein Name (Regelname Pflicht)
+R040: erlaubt alle Dienste (any) von any nach 10.22.2.10/32
+R050: verdeckt durch R010 (gleiche Aktion, Regel ist überflüssig)
+R050: verdeckt durch R040 (gleiche Aktion, Regel ist überflüssig)
+Befunde: 4
+Rückgabewert 1
+Die Prüfung findet die unbenannte Regel R040 (Any-Quelle, alle Dienste) und die überflüssige Regel R050 (R010 deckt sie schon ab). Sie ersetzt keine Prüfung durch Menschen, weil sie nur Adressen, Dienste und Reihenfolge kennt, nicht den Geschäftszweck.
+
+## 4. Least Privilege und Regelbereinigung: Zähler zeigen, welche Regeln nie treffen
+$ treffer   (Zähler je Regel)
+R010 user-web            Treffer: 2
+R020 admin-ssh           Treffer: 0
+R025 alter-test-port     Treffer: 0
+R999 Standardverbot      Treffer: 1
+R020 hat keine Treffer (der Test kam von 10.22.1.10, nicht von .99, und landete im Standardverbot R999), R025 ebenfalls: Kandidaten für die Rezertifizierung. Vor dem Löschen immer den Fachbereich fragen; ein Zähler über einen langen Zeitraum zeigt, ob die Regel überhaupt gebraucht wird.
+
+## 5. Fehlersuche: nft trace zeigt, welche Regel ein Paket trifft
+$ grep 'inet regelwerk weiter rule' trace.txt | sed -E 's/trace id [0-9a-f]+ //; s/.*(rule .*)/\1/' | head -4
+rule counter packets 1 bytes 60 drop comment "R999 Standardverbot" (verdict drop)
+Die Spur zeigt die Regel, die gegriffen hat, samt Urteil (hier der Standard-Drop R999, weil Port 22 nur für den Admin freigegeben ist). So findet man die Regel, die ein Paket versehentlich verwirft oder durchlässt.
+
+## 6. Paketfilter, zustandsorientiert und NGFW im Vergleich (Übersicht, Fachwissen)
+Paketfilter          prüft jedes Paket einzeln nach Adresse, Port, Protokoll; kein Gedächtnis (Modul 1, Schritt 2)
+Zustandsorientiert   merkt sich Verbindungen (conntrack), lässt nur Antworten zu (Modul 1, Schritt 3)
+NGFW                 erkennt zusätzlich Anwendungen, Benutzer, Inhalte; siehe Modul 8
+Hinweis: Funktionsumfang und Namen unterscheiden sich je Hersteller; die Tabelle ist Fachwissen, nicht gegen eine Herstellerdokumentation geprüft.

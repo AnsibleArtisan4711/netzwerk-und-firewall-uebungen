@@ -1,0 +1,69 @@
+
+## 1. TCP: Drei-Wege-Handshake und Verbindungsabbau im Mitschnitt (Flags S, S., ., F, R)
+$ sed -E 's/^[0-9:.]+ //; s/, (seq|ack|win|options|length).*//' tcp.txt | head -8
+IP 10.22.1.10.34586 > 10.22.2.10.80: Flags [S]
+IP 10.22.2.10.80 > 10.22.1.10.34586: Flags [S.]
+IP 10.22.1.10.34586 > 10.22.2.10.80: Flags [.]
+IP 10.22.2.10.80 > 10.22.1.10.34586: Flags [P.]
+IP 10.22.1.10.34586 > 10.22.2.10.80: Flags [.]
+IP 10.22.2.10.80 > 10.22.1.10.34586: Flags [F.]
+IP 10.22.1.10.34586 > 10.22.2.10.80: Flags [F.]
+IP 10.22.2.10.80 > 10.22.1.10.34586: Flags [.]
+Flags: S = SYN (Verbindungswunsch), S. = SYN-ACK, . = ACK, P. = Daten, F. = FIN. Die Firewall merkt sich den Zustand je Verbindung (siehe Modul 1).
+
+## 2. UDP: kein Handshake, die Zustandstabelle rät eine Antwort anhand von Adressen und Ports
+$ IN fwc python3 udp.py c 10.22.2.10
+UDP-Antwort: antwort
+$ IN fwf conntrack -L 2>/dev/null | grep 'udp' | grep 5300 | sed -E 's/^udp +[0-9]+ [0-9]+ //; s/ id=[0-9]+//; s/=[0-9]{5}/=N/g'
+src=10.22.1.10 dst=10.22.2.10 sport=N dport=5300 src=10.22.2.10 dst=10.22.1.10 sport=5300 dport=N mark=0 use=1
+UDP hat keine Verbindung; conntrack legt trotzdem einen Eintrag mit Zeitlimit an, damit die Antwort durchgelassen werden kann.
+
+## 3. ICMP: Port Unreachable und Path-MTU-Meldung (Fragmentation needed)
+$ IN fwc python3 -c "
+import socket
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.connect(('10.22.2.10',5999)); s.settimeout(1); s.send(b'x')
+try: s.recv(10)
+except Exception as e: print('UDP auf geschlossenen Port:', e.strerror)"
+UDP auf geschlossenen Port: Connection refused
+$ IN fwc ping -c1 -W2 -M do -s 1400 203.0.113.10 2>&1 | grep -E 'too long|transmitted|mtu' | head -2
+From 10.22.1.1 icmp_seq=1 Frag needed and DF set (mtu = 1400)
+1 packets transmitted, 0 received, +1 errors, 100% packet loss, time 0ms
+$ IN fwc ping -c1 -W2 -M do -s 1400 203.0.113.10 2>&1 | grep -E 'too long|transmitted|mtu' | head -2
+1 packets transmitted, 0 received, 100% packet loss, time 0ms
+Verwirft eine Firewall auf dem Rückweg (hier die Host-Firewall des Senders) alle ICMP-Fehlermeldungen, erfährt der Sender nie von der zu kleinen MTU: große Übertragungen hängen ohne Fehlermeldung (Black Hole). ICMP-Typen 3 (unreachable) und 11 (time exceeded) gehören deshalb meist erlaubt.
+
+## 4. IP-Adressierung und Subnetze: Planung der Zonen mit Python (Rechnung)
+User        10.22.10.0/24    Maske 255.255.255.0   nutzbare Hosts  254
+Server      10.22.20.0/25    Maske 255.255.255.128 nutzbare Hosts  126
+DMZ         10.22.30.0/27    Maske 255.255.255.224 nutzbare Hosts   30
+Management  10.22.40.0/28    Maske 255.255.255.240 nutzbare Hosts   14
+Gast        10.22.50.0/24    Maske 255.255.255.0   nutzbare Hosts  254
+IoT         10.22.60.0/26    Maske 255.255.255.192 nutzbare Hosts   62
+Keine Überschneidungen: True
+Gehört 10.22.30.40 zur DMZ? False (DMZ endet bei 10.22.30.31 )
+
+## 5. Ports und Dienste: Welche Dienste lauschen, und auf welcher Adresse?
+$ IN fwd ss -ltn | awk 'NR==1 || /:80 /{print $1, $4}'
+State Local
+LISTEN 10.22.2.10:80
+Wichtig ist die Adresse: 10.22.2.10:80 lauscht nur auf dieser Adresse, 0.0.0.0:80 auf allen. Die Firewall regelt den Weg, der Dienst selbst muss ebenfalls passend gebunden sein.
+
+## 6. Routing zwischen Zonen: ohne Rückroute kommt die Antwort nicht an (häufige Fehlerursache)
+$ IN fwc python3 tcp.py 203.0.113.10 80
+offen: Verbindung von 10.22.1.10
+$ IN fwc python3 tcp.py 203.0.113.10 80
+gefiltert (keine Antwort: Drop)
+$ sed -E 's/^[0-9:.]+ //; s/, (seq|ack|win|options|length).*//; s/\.[0-9]{5} >/.N >/' rr.txt | sort | uniq -c
+      1 IP 10.22.1.10.N > 203.0.113.10.80: Flags [S]
+Im Mitschnitt am Ziel kommt das SYN an, aber kein SYN-ACK erreicht den Client: das Ziel kann nicht zurücksenden. Ursache: keine Route zurück ins Netz 10.22.0.0/16.
+
+## 7. Prüfkette für die Fehlersuche (von unten nach oben): Route, Erreichbarkeit, Port, Anwendung
+$ bash pruefkette.sh fwc 10.22.2.10 80
+1 Route:   10.22.2.10 via 10.22.1.1 dev c0 src 10.22.1.10 uid 0 
+2 Ping:    Antwort
+3 Port:    offen: Verbindung von 10.22.1.10
+$ bash pruefkette.sh fwc 10.22.2.10 80
+1 Route:   10.22.2.10 via 10.22.1.1 dev c0 src 10.22.1.10 uid 0 
+2 Ping:    Antwort
+3 Port:    gefiltert (keine Antwort: Drop)
+Ping geht, der Port nicht: die Schichten 3 und darunter sind in Ordnung; die Ursache liegt in einer Filterregel für Port 80 oder im Dienst. Gegenprobe: Zähler der Regeln und Mitschnitt auf beiden Seiten der Firewall.
