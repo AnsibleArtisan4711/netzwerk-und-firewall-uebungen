@@ -20,3 +20,7 @@ Prüfliste für den ersten Durchlauf in den Hyper-V-VMs: Befund und Datum eintra
 | 11 | `iptables-restore-translate`, `iptables-translate`, `recent`-Modul | L | weitere Module (z. B. `string`, `recent`, `hashlimit`) auf Übersetzbarkeit prüfen |
 | 12 | `ufw`, `firewall-cmd` (Zonen, Policy, rich rule, Reload) | L (ufw 0.36.2, firewalld 2.1.1; firewalld mit Python 3.12 gestartet) | in der VM (Debian 12) wiederholen; Zonenvorgaben der Pakete prüfen |
 | 13 | `fehlersuche.sh`, `abschluss_loesung.nft`, `abschluss_test.sh` | L | wiederholen; Testkatalog erweitern |
+
+**Nachtrag 18.12.2026:** Alle dreizehn Skripte der Reihe (`run_all.sh`) wurden im Cloud-Container (Ubuntu 24.04, nftables 1.0.9, iptables 1.8.10 (nf_tables), ufw, firewalld) erneut ausgeführt. Die Ergebnisse stimmten mit `beispiele/` überein; Abweichungen gab es nur bei Laufwerten (Restlaufzeit des Set-Timeouts, Paketzähler einzelner iptables-Regeln, Schnittstellenindizes, Ping-Zeiten) und in der Überschrift von Modul 9, Abschnitt 6 (neuerer Wortlaut im Skript).
+
+Nicht ausgeführt: Hyper-V und die drei VMs, `systemctl` und `nftables.service`, `at`-Rückweg, Kernel-Log (`journalctl -k`), `iptables-legacy` und `update-alternatives`, Debian 12, die verbesserte `neu.nft` (Modul 11 Aufgabe 5), eigene Lösungen des Abschlussprojekts.
