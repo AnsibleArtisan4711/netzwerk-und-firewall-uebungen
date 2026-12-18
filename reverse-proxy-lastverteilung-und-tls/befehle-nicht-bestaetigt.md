@@ -20,3 +20,7 @@ Prüfliste für den ersten Durchlauf in den Hyper-V-VMs: Befund und Datum eintra
 | 11 | WebSocket (`ws_client.py`), Leerlaufzeiten nginx und HAProxy | L; Standardwert von `proxy_read_timeout` – | Standardwerte gegen Dokumentation prüfen |
 | 12 | nginx-Cache: MISS, HIT, BYPASS, EXPIRED, STALE | L; `Vary` und `Set-Cookie` – | Verhalten bei Cookies prüfen |
 | 13 | `fehlersuche.sh`, `abschluss.conf`, `abschluss_test.sh` | L | wiederholen; Testkatalog erweitern |
+
+**Nachtrag 18.12.2026:** Die Skripte der Module 1 bis 6 und 8 bis 13 wurden im Cloud-Container (Ubuntu 24.04, nginx 1.24.0 mit `libnginx-mod-stream`, HAProxy 2.8.30, OpenSSL 3.0.13, curl 8.5.0, Python 3.13) erneut ausgeführt. Die Ausgaben stimmten mit `beispiele/` überein; abweichend waren nur Zufallswerte (Ports, Daten, Cookie-Wert, Zeiten), der Socket-Pfad in Modul 9 (`/tmp/p11-haproxy.sock` statt `/var/run/haproxy.sock`) und die Überschrift von Abschnitt 5 in Modul 1.
+
+Nicht erneut ausgeführt: Modul 7 (Pebble, certbot; Ausgaben aus dem früheren Lauf). Nicht ausgeführt: Hyper-V-VMs, Debian 12, Wirkung der Sicherheits-Header im Browser, Menünamen und Befehle zum Aufbau der VMs.
