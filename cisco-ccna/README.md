@@ -27,6 +27,12 @@ Linux-VMs und Cisco-Geräte oder ein Simulator auf einem privaten Hyper-V-Switch
 
 Summe 79,5 Stunden.
 
+## Weitere Dateien
+
+- [werkzeuge-einrichten.md](werkzeuge-einrichten.md): benötigte Werkzeuge und Regeln für das Labor.
+- [befehle-nicht-bestaetigt.md](befehle-nicht-bestaetigt.md) und [lehrplan-korrekturen.md](lehrplan-korrekturen.md).
+- Seit dem 18.12.2026 hat jedes Modul „Hintergrund“ und „Schritt für Schritt“ mit der Kennzeichnung ausgeführt oder nicht ausgeführt je Aufgabe.
+
 ## Aufbau eines Moduls
 
 Ordner `NN-kurzname/` mit `README.md`, der Übung `NN.1-….md` (Lernziele, Voraussetzungen, Grundbegriffe, Aufgaben, Hinweise, Kontrollfragen, einklappbare Musterlösung, Erweiterungen, Quellen), den Skripten und Beispieldaten des Moduls und einem Ordner `beispiele/` mit den echten Ausgaben der Läufe. Die Skripte der Module liegen im jeweiligen Modulordner und binden `../lab.sh` ein. Benötigt: Bash, iproute2, tshark/tcpdump, Python 3 mit networkx, PyYAML, Jinja2 und Flask, FRRouting, dnsmasq, nftables, chrony, keepalived, Net-SNMP, rsyslog, lldpd, OpenSSH, ansible-core, jq (siehe `befehle-nicht-bestaetigt.md`). Nur im Testlabor ausführen. Cisco, Cisco IOS und Packet Tracer sind Marken von Cisco Systems, Inc.; dieses Dokument steht in keiner Verbindung zu Cisco.
